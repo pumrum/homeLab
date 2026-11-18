@@ -39,6 +39,9 @@ def _mask(run: Run, cfg: Config) -> None:
     # It's never logged, and no message repeats it
     run.masker.add(cfg.site.login_url)
     run.masker.add(cfg.site.name_in_files)
+    if cfg.sftp is not None:
+        for value in (cfg.sftp.host, cfg.sftp.user, cfg.sftp.folder):
+            run.masker.add(value)
     for workbook in cfg.sheets.values():
         run.masker.add(workbook.spreadsheet_id)
         if workbook.updated_tab is not None:

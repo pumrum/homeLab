@@ -123,6 +123,7 @@ Use these from `automation_common` instead of writing your own:
 | `secrets` | Credential Manager entries and encrypted secret files |
 | `browser` | `launch_edge`, `find_first`, `click_until`, `type_date`, `capture_pdf`, tracing, and failure evidence |
 | `sheets` | `open_worksheet`: read a Google Sheet tab, append rows, or replace a column or a typed block from a cell down |
+| `sftp` | `open_folder`: read and write files in one folder on the SFTP server, with the shared `automation/sftp-key` and `known_hosts`; `parse_sftp` for an `[sftp]` config section |
 | `notify` | The webhook POST (`Run` calls it for you), and the `[notifications]` templates |
 
 ## Workspace and packaging

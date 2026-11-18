@@ -25,6 +25,7 @@ from automation_common.config import (
     require_tables,
 )
 from automation_common.notify import STANDARD_NOTIFICATIONS, Template, parse_notifications
+from automation_common.sftp import Sftp, parse_sftp
 
 _LABEL = re.compile(r"^[a-z0-9_]+$")  # goes in logs, reports, and run file names
 _SUFFIX = re.compile(r"^[0-9]{4}$")
@@ -116,6 +117,7 @@ class Config:
     accounts: tuple[Account, ...]
     notifications: Mapping[str, Template] = field(default_factory=lambda: NOTIFICATIONS)
     sheets: Mapping[str, Workbook] = field(default_factory=dict)  # by name
+    sftp: Sftp | None = None  # where bank1-statements uploads what it saves
 
 
 def _text(table: Mapping[str, Any], key: str, where: str) -> str:
@@ -253,7 +255,7 @@ def _reject_repeats(accounts: list[Account]) -> None:
 
 def parse_config(doc: Mapping[str, Any]) -> Config:
     """Validate an already-parsed TOML document."""
-    reject_unknown_keys(doc, {"site", "accounts", "sheets", "notifications"}, "config")
+    reject_unknown_keys(doc, {"site", "accounts", "sheets", "sftp", "notifications"}, "config")
     site = doc.get("site")
     if not isinstance(site, dict):
         raise ConfigError("a [site] section is required")
@@ -266,8 +268,9 @@ def parse_config(doc: Mapping[str, Any]) -> Config:
     accounts = [_account(table, number, sheets)
                 for number, table in enumerate(require_tables(doc, "accounts"), start=1)]
     _reject_repeats(accounts)
+    sftp = parse_sftp(doc["sftp"]) if "sftp" in doc else None
     return Config(Site(_url(site, "login_url", "[site]"), name), tuple(accounts),
-                  parse_notifications(doc, NOTIFICATIONS), sheets)
+                  parse_notifications(doc, NOTIFICATIONS), sheets, sftp)
 
 
 def load_config(path: Path) -> Config:
