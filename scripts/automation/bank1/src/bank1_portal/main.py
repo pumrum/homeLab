@@ -1,6 +1,7 @@
 """bank1-statements: sign in once, then save each account's newest PDF statements and letters.
 
-    uv run bank1-statements                   normal run: every account, saved under data
+    uv run bank1-statements                   normal run: every account, saved under data and
+                                              uploaded to the [sftp] folder
     uv run bank1-statements --account LABEL   only that account
     uv run bank1-statements --dump            sign in, then save the structure of one statements
                                               page of each kind; downloads nothing
@@ -10,6 +11,8 @@
 
 import argparse
 import logging
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 from playwright.sync_api import Page
@@ -18,6 +21,8 @@ from automation_common.browser import save_page_evidence
 from automation_common.config import process_dir
 from automation_common.notify import send_notification
 from automation_common.run import Notifier, Run, Status
+from automation_common.secrets import SecretMasker, get_secret
+from automation_common.sftp import KEY_SECRET, Sftp, SftpFolder, known_hosts_path, open_folder
 from bank1_portal import PROCESS
 from bank1_portal.capture import capture
 from bank1_portal.cli import (
@@ -52,6 +57,10 @@ from bank1_portal.store import save_statement, statement_path
 
 COMMAND = "bank1-statements"
 LETTER_MIN_BYTES = 1_000  # a letter can be a short page; a statement is checked at 5,000
+
+GetSecret = Callable[[str, SecretMasker], str | None]
+OpenFolder = Callable[[Sftp, str, Path], AbstractContextManager[SftpFolder]]
+Saved = list[tuple[str, Path]]  # each file this run saved: its name in the report, and where
 
 log = logging.getLogger(__name__)
 
@@ -129,8 +138,10 @@ def dump_stage(run: Run, page: Page, cfg: Config, account: Account, data_dir: Pa
 
 
 def statement_stage(run: Run, page: Page, cfg: Config, account: Account, data_dir: Path,
-                    observer: Observer) -> None:
-    """Save the account's newest statements and its letters. Records each; never raises."""
+                    observer: Observer, saved: Saved | None = None) -> None:
+    """Save the account's newest statements and its letters, adding each saved file to
+    `saved`. Records each; never raises."""
+    saved = [] if saved is None else saved
     try:
         found = _open(page, account, observer)
     except Exception as e:  # noqa: BLE001 - one account's failure must not stop the others
@@ -159,6 +170,7 @@ def statement_stage(run: Run, page: Page, cfg: Config, account: Account, data_di
                 check_statement(pdf_text(dest), account.suffix, item.closing)
             step = "save"
             save_statement(dest, target)
+            saved.append((name, target))
             run.summary.record("statement", name, Status.OK, f"saved {item.closing}")
         except Exception as e:  # noqa: BLE001 - one row's failure must not stop the others
             save_page_evidence(page, run.run_dir, run.next_failure_prefix())
@@ -175,9 +187,10 @@ def statement_stage(run: Run, page: Page, cfg: Config, account: Account, data_di
 
 
 def browser_stage(run: Run, cfg: Config, accounts: tuple[Account, ...], data_dir: Path,
-                  dump: bool) -> None:
-    """One browser and one sign-in for every account, one at a time."""
+                  dump: bool) -> Saved:
+    """One browser and one sign-in for every account, one at a time. Returns what it saved."""
     remaining = list(accounts)
+    saved: Saved = []
     stage, reason = "browser", ""
     try:
         with open_browser(data_dir) as ctx:
@@ -190,8 +203,8 @@ def browser_stage(run: Run, cfg: Config, accounts: tuple[Account, ...], data_dir
                         dump_stage(run, page, cfg, account, data_dir,
                                    dump_observer(run, ctx, account.label))
                     else:
-                        statement_stage(run, page, cfg, account, data_dir, _ignore)
-        return
+                        statement_stage(run, page, cfg, account, data_dir, _ignore, saved)
+        return saved
     except LoginError as e:
         stage, reason = "login", why(e)
     except Exception as e:  # noqa: BLE001 - record and let the summary report it
@@ -201,9 +214,44 @@ def browser_stage(run: Run, cfg: Config, accounts: tuple[Account, ...], data_dir
     for account in remaining:
         run.summary.record("dump" if dump else "statement", account.label, Status.FAILED,
                            f"not attempted: {stage} failed")
+    return saved
 
 
-def main(argv: list[str] | None = None, *, notifier: Notifier = send_notification) -> int:
+def upload_stage(run: Run, cfg: Config, saved: Saved, get_key: GetSecret = get_secret,
+                 open_dir: OpenFolder = open_folder) -> None:
+    """One SFTP session to upload each file this run saved, after sign-out. A file that
+    doesn't upload fails on its own line; its local copy stays. Never raises."""
+    if not saved:
+        return
+
+    def fail_rest(detail: str) -> None:
+        for name, _ in saved[done:]:
+            run.summary.record("upload", name, Status.FAILED, f"not uploaded: {detail}")
+
+    done = 0
+    if cfg.sftp is None:
+        fail_rest("no [sftp] section in config.toml")
+        return
+    key = get_key(KEY_SECRET, run.masker)
+    if key is None:
+        fail_rest(f"no {KEY_SECRET} in Credential Manager")
+        return
+    try:
+        with open_dir(cfg.sftp, key, known_hosts_path()) as folder:
+            for name, path in saved:
+                try:
+                    folder.write(path.name, path.read_bytes())
+                    run.summary.record("upload", name, Status.OK, "uploaded")
+                except Exception as e:  # noqa: BLE001 - one file's failure must not stop the others
+                    run.summary.record("upload", name, Status.FAILED, why(e))
+                done += 1
+    except Exception as e:  # noqa: BLE001 - record and let the summary report it
+        run.summary.record("upload", "sftp session", Status.FAILED, why(e))
+        fail_rest("SFTP session failed")
+
+
+def main(argv: list[str] | None = None, *, notifier: Notifier = send_notification,
+         get_key: GetSecret = get_secret, open_dir: OpenFolder = open_folder) -> int:
     args = parse_args(argv)
     data_dir = process_dir(PROCESS)
     with Run.start(PROCESS, data_dir, notifier=notifier, command=COMMAND,
@@ -215,5 +263,6 @@ def main(argv: list[str] | None = None, *, notifier: Notifier = send_notificatio
             else:
                 accounts = chosen_accounts(run, cfg, args.account, args.dump)
                 if accounts:
-                    browser_stage(run, cfg, accounts, data_dir, args.dump)
+                    saved = browser_stage(run, cfg, accounts, data_dir, args.dump)
+                    upload_stage(run, cfg, saved, get_key, open_dir)
     return run.exit_code

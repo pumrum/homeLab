@@ -39,8 +39,10 @@ bottom of the tab.
 
 ## Set up the server
 
-1. Create a login for this job, with no password and no shell. Limit it in
-   `sshd_config`, using its own `Match` block so other logins aren't affected:
+1. Create a login for the jobs, with no password and no shell. This job only reads, but
+   `bank1-statements` writes its statements to a folder under the same login, so the session
+   isn't read-only. Limit it in `sshd_config`, using its own `Match` block so other logins
+   aren't affected:
 
    ```text
    Match User <sftp user>
@@ -48,15 +50,15 @@ bottom of the tab.
            AllowTcpForwarding no
            PermitTTY no
            ChrootDirectory <folder>
-           ForceCommand internal-sftp -R
+           ForceCommand internal-sftp
    ```
 
-   - `-R` makes the session read-only.
    - Every folder in the `ChrootDirectory` path must be owned by root and not writable
      by group or others.
    - `folder` in `config.toml` is the path as seen inside the chroot.
-   - The chroot exposes everything under it, so give the login read permission on the
-     list files only.
+   - The chroot exposes everything under it. Give the login read permission on the list
+     files, and write permission only on the folders other jobs write to, like `/bank1`, which
+     the login owns.
 2. Add one line per machine to the login's `authorized_keys` file, using the public
    key from the next section. That file lives outside the chroot. The login must be
    able to read it, and only root or the login may be able to write to it. Then check:
@@ -77,7 +79,9 @@ bottom of the tab.
 
 Do these signed in as the Windows user that runs the job, in
 `C:\src\homeLab\scripts\automation`. Each machine gets its own key, so you can revoke
-one without affecting the other. Never copy a key between machines.
+one without affecting the other. Never copy a key between machines. Every job that uses this
+server shares the key, `automation/sftp-key`, and the host key file,
+`C:\automation\known_hosts`, so a machine sets them up once.
 
 **1. Make a key and store it in Credential Manager.** The key is only ever loaded into
 memory when the job runs. The second command reads the file you name without printing
@@ -86,35 +90,53 @@ character, so the limit is 1,280 characters. An Ed25519 key fits, but RSA keys o
 bits or more don't.
 
 ```powershell
-ssh-keygen -t ed25519 -N '""' -C "invoices-<machine>" -f "$env:TEMP\invoices_key"
+ssh-keygen -t ed25519 -N '""' -C "sftp-<machine>" -f "$env:TEMP\sftp_key"
 ```
 
 ```powershell
-uv run python -c "import keyring, pathlib; t = pathlib.Path(input('Private key file: ').strip().strip(chr(34))).read_text(encoding='ascii'); assert len(t) <= 1280, 'too long for Credential Manager'; keyring.set_password('invoices/ssh-key', '<sftp user>', t); assert keyring.get_password('invoices/ssh-key', '<sftp user>') == t; print('stored', len(t), 'characters')"
+uv run python -c "import keyring, pathlib; t = pathlib.Path(input('Private key file: ').strip().strip(chr(34))).read_text(encoding='ascii'); assert len(t) <= 1280, 'too long for Credential Manager'; keyring.set_password('automation/sftp-key', '<sftp user>', t); assert keyring.get_password('automation/sftp-key', '<sftp user>') == t; print('stored', len(t), 'characters')"
 ```
 
 ```powershell
-Get-Content "$env:TEMP\invoices_key.pub"
+Get-Content "$env:TEMP\sftp_key.pub"
 ```
 
 Add the printed public key to the server's `authorized_keys`. This form of the line
 also limits where the key can be used from:
 
 ```text
-restrict,from="<this machine's IP address>" ssh-ed25519 AAAA... invoices-<machine>
+restrict,from="<this machine's IP address>" ssh-ed25519 AAAA... sftp-<machine>
 ```
 
 Then delete both key files:
 
 ```powershell
-Remove-Item "$env:TEMP\invoices_key", "$env:TEMP\invoices_key.pub"
+Remove-Item "$env:TEMP\sftp_key", "$env:TEMP\sftp_key.pub"
 ```
 
 To replace a key, delete the old entry first. Otherwise `keyring` keeps a copy of the
 old key under a second name:
 
 ```powershell
+uv run python -c "import keyring; keyring.delete_password('automation/sftp-key', '<sftp user>')"
+```
+
+**Moving from the old key name.** Before the key was shared, it was `invoices/ssh-key`, with
+the host key file in `C:\automation\invoices\known_hosts`. On a machine set up that way,
+stop the agent, then copy both across without printing the key. Then delete the old ones:
+
+```powershell
+Stop-ScheduledTask -TaskName "automation-agent"
+cd C:\src\homeLab\scripts\automation
+uv run python -c "import keyring; c = keyring.get_credential('invoices/ssh-key', None); assert c, 'no invoices/ssh-key'; keyring.set_password('automation/sftp-key', c.username, c.password); assert keyring.get_password('automation/sftp-key', c.username) == c.password; print('copied', len(c.password), 'characters')"
+Copy-Item C:\automation\invoices\known_hosts C:\automation\known_hosts
+
+```
+
+```powershell
 uv run python -c "import keyring; keyring.delete_password('invoices/ssh-key', '<sftp user>')"
+Remove-Item C:\automation\invoices\known_hosts
+
 ```
 
 **2. Record the server's host key.** The job refuses a server whose key isn't in this
@@ -125,9 +147,9 @@ in, and it offers no credentials, so expect `Permanently added` and then
 leave out `-p` if the port is 22.
 
 ```powershell
-New-Item -ItemType Directory C:\automation\invoices -Force | Out-Null
-ssh -p <port> -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o HostKeyAlgorithms=ssh-ed25519 -o PreferredAuthentications=none -o UserKnownHostsFile=C:\automation\invoices\known_hosts <sftp user>@<host>
-ssh-keygen -lf C:\automation\invoices\known_hosts
+New-Item -ItemType Directory C:\automation -Force | Out-Null
+ssh -p <port> -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o HostKeyAlgorithms=ssh-ed25519 -o PreferredAuthentications=none -o UserKnownHostsFile=C:\automation\known_hosts <sftp user>@<host>
+ssh-keygen -lf C:\automation\known_hosts
 ```
 
 On the server, get the same fingerprint directly. The two must match, because this is
@@ -148,6 +170,7 @@ can't reach the live sheet even if its config is wrong.
 **4. Create the config.**
 
 ```powershell
+New-Item -ItemType Directory C:\automation\invoices -Force | Out-Null
 Copy-Item invoices\config.example.toml C:\automation\invoices\config.toml
 notepad C:\automation\invoices\config.toml
 ```

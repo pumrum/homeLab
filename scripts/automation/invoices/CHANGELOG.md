@@ -5,6 +5,11 @@ Versions follow [Semantic Versioning](https://semver.org/). The robot runs
 
 ## Unreleased
 
+- The SSH key and host key file are now shared with every job that uses the server:
+  `automation/sftp-key` in Credential Manager, and `C:\automation\known_hosts`. Each machine set
+  up with `invoices/ssh-key` needs them copied across once, as the README's "Moving from the old
+  key name" shows; until then, every entity fails with `no automation/sftp-key in Credential
+  Manager`. The SFTP code moved to `automation_common.sftp`, unchanged.
 - The push notifications' words can now be set in `config.toml`, as optional
   `[notifications.<event>]` blocks with `{variables}`. With no blocks, nothing changes.
 

@@ -14,21 +14,13 @@ from automation_common.config import (
     require_tables,
 )
 from automation_common.notify import STANDARD_NOTIFICATIONS, Template, parse_notifications
+from automation_common.sftp import Sftp, parse_sftp
 
 _CODE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _FILE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")  # a bare name: no folders, no leading dot
 _CELL = re.compile(r"^([A-Z]{1,3})[1-9][0-9]*$")
 _SPREADSHEET_ID = re.compile(r"^[A-Za-z0-9_-]{20,}$")
 _PLACEHOLDERS = ("...", "<", ">")
-DEFAULT_PORT = 22
-
-
-@dataclass(frozen=True)
-class Sftp:
-    host: str
-    port: int
-    user: str
-    folder: str  # absolute, as the SFTP login sees it
 
 
 @dataclass(frozen=True)
@@ -70,18 +62,6 @@ def _table(doc: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     if not isinstance(table, dict):
         raise ConfigError(f"a [{key}] section is required")
     return table
-
-
-def _sftp(table: Mapping[str, Any]) -> Sftp:
-    where = "[sftp]"
-    reject_unknown_keys(table, {"host", "port", "user", "folder"}, where)
-    port = table.get("port", DEFAULT_PORT)
-    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-        raise ConfigError(f'{where}: "port" must be a number from 1 to 65535')
-    folder = _text(table, "folder", where)
-    if not folder.startswith("/"):
-        raise ConfigError(f'{where}: "folder" must start with / (as the SFTP login sees it)')
-    return Sftp(_text(table, "host", where), port, _text(table, "user", where), folder)
 
 
 def _sheet(table: Mapping[str, Any]) -> Sheet:
@@ -137,7 +117,7 @@ def parse_config(doc: Mapping[str, Any]) -> Config:
     _reject_repeats([e.file for e in entities], "file name(s)")
     # A replace clears the column to the bottom, so two blocks can't share a column
     _reject_repeats([_column(e.start_cell) for e in entities], "start cell column(s)")
-    cfg = Config(_sftp(_table(doc, "sftp")), _sheet(_table(doc, "sheet")), entities,
+    cfg = Config(parse_sftp(doc.get("sftp")), _sheet(_table(doc, "sheet")), entities,
                  parse_notifications(doc, STANDARD_NOTIFICATIONS))
     if not cfg.enabled_entities:
         raise ConfigError("no entity has enabled = true, so there is nothing to do")

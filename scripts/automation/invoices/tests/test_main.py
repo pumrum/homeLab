@@ -5,11 +5,11 @@ from contextlib import contextmanager
 import pytest
 
 from automation_common.run import Run, Status
+from automation_common.sftp import KEY_SECRET, Sftp, SftpError
 from automation_common.sheets import SheetError
 from invoices_sync import main as main_module
-from invoices_sync.config import Config, Entity, Sftp, Sheet
-from invoices_sync.fetch import FetchError
-from invoices_sync.main import KEY_SECRET, fetch_stage, sheet_stage
+from invoices_sync.config import Config, Entity, Sheet
+from invoices_sync.main import fetch_stage, sheet_stage
 
 HOST = "sftp.example.invalid"
 SHEET_ID = "made-up-spreadsheet-id-0123456789"
@@ -96,7 +96,7 @@ def test_disabled_entity_is_not_fetched_or_written(tmp_path):
     assert not any(i.item == "entity_c" for i in run.summary.items)
 
 
-def test_key_comes_from_the_process_entry_and_known_hosts_from_its_folder(tmp_path):
+def test_the_shared_key_and_host_key_file_are_used(tmp_path):
     seen = {}
 
     @contextmanager
@@ -105,7 +105,9 @@ def test_key_comes_from_the_process_entry_and_known_hosts_from_its_folder(tmp_pa
         yield FakeSource(GOOD_FILES)
 
     with _run(tmp_path) as run:
-        fetch_stage(run, CFG, tmp_path, get_key=lambda n, m: f"key for {n}", open_src=open_src)
+        fetch_stage(run, CFG, tmp_path / "known_hosts", get_key=lambda n, m: f"key for {n}",
+                    open_src=open_src)
+    assert KEY_SECRET == "automation/sftp-key"
     assert seen == {"cfg": CFG.sftp, "key": f"key for {KEY_SECRET}",
                     "known_hosts": tmp_path / "known_hosts"}
 
@@ -153,14 +155,14 @@ def test_no_key_fails_every_enabled_entity_and_does_not_connect(tmp_path):
         fetched = fetch_stage(run, CFG, tmp_path, get_key=lambda n, m: None, open_src=open_src)
     assert fetched == {}
     assert [i.item for i in run.summary.items] == ["entity_a", "entity_b", "entity_d"]
-    assert "invoices/ssh-key" in run.summary.items[0].detail
+    assert "automation/sftp-key" in run.summary.items[0].detail
     assert run.exit_code == 1
 
 
 def test_connection_failure_writes_nothing(tmp_path):
     @contextmanager
     def open_src(cfg, key, known_hosts):
-        raise FetchError("made up")
+        raise SftpError("made up")
         yield
 
     opened = []
@@ -269,7 +271,7 @@ def test_dump_saves_the_files_and_writes_nothing_to_the_sheet(data_dir):
 def test_private_values_never_reach_the_run_folder(data_dir):
     @contextmanager
     def leaky(cfg, key, known_hosts):
-        raise FetchError(f"{cfg.user}@{cfg.host}:{cfg.folder} refused {SHEET_ID} {key}")
+        raise SftpError(f"{cfg.user}@{cfg.host}:{cfg.folder} refused {SHEET_ID} {key}")
         yield
 
     sent = []

@@ -9,6 +9,14 @@ login_url = "https://<address of the sign-in page>"
 # The bank's name in saved file names, as in 2026-10-31_<name>_1234.pdf. No "_"
 name_in_files = "<bank name>"
 
+# Optional: where bank1-statements uploads each file it saves. The same login as the invoices
+# job; the shared key goes in Credential Manager as automation/sftp-key, never here
+[sftp]
+host = "<server IP address or host name>"   # must match the entry in C:\automation\known_hosts
+port = 22
+user = "<sftp user>"
+folder = "/bank1"                           # as the SFTP login sees it, after any chroot
+
 # One block per account. A run saves its newest statements, every account's in one folder, as
 # C:\automation\bank1\data\statements\<YYYY-MM-DD>_<name_in_files>_<suffix>.pdf
 #   label           neutral: in logs and reports. Lowercase letters, digits, or _

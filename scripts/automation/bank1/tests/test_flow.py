@@ -15,6 +15,7 @@ import http.server
 import json
 import os
 import threading
+from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -668,6 +669,27 @@ def test_sign_out_clicks_sign_out_and_waits_for_the_page_to_move(open_site):
 
 # ---------------------------------------------- whole runs
 
+SFTP_HOST = "sftp.example.invalid"
+
+
+class FakeSftp:
+    """The SFTP folder the run uploads to, kept in memory."""
+
+    def __init__(self):
+        self.files = {}  # name: bytes
+        self.sessions = []  # (config, key, known_hosts) for each connection
+
+    def opener(self):
+        @contextmanager
+        def open_dir(cfg, key, known_hosts):
+            self.sessions.append((cfg, key, known_hosts))
+            yield self
+        return open_dir
+
+    def write(self, file_name, data):
+        self.files[file_name] = data
+
+
 CONFIG = f"""
 [site]
 login_url = "{HOST}{LOGIN}"
@@ -691,6 +713,11 @@ label = "personal_invest_1"
 kind = "investment"
 statements_url = "{HOST}/web/statements/inv1"
 suffix = "7983"
+
+[sftp]
+host = "{SFTP_HOST}"
+user = "made-up-sftp-user"
+folder = "/bank1"
 """
 
 CHK = "entity1_checking"
@@ -736,19 +763,24 @@ def whole_run(needs_edge, pdf_server, tmp_path, monkeypatch, pdf_of, letter_pdf)
         monkeypatch.setattr(statements_fetch, "POLL_MS", 100)
         for name, short in STATEMENT_WAITS.items():
             monkeypatch.setattr(statements_fetch, name, short if name in waits_out else ROOMY_MS)
-        return main(list(args), notifier=lambda note, masker: notes.append(note) or True)
+        return main(list(args), notifier=lambda note, masker: notes.append(note) or True,
+                    open_dir=sftp.opener())
 
     def credentials(name, user):
+        if name == "automation/sftp-key":
+            return SimpleNamespace(username="made-up-sftp-user", password="made-up-sftp-key")
         if name != "bank1/login":
             return None
         return SimpleNamespace(username=USER, password=PASSWORD)
+
+    sftp = FakeSftp()
 
     monkeypatch.setenv("AUTOMATION_DATA_ROOT", str(tmp_path))
     monkeypatch.setattr(keyring, "get_credential", credentials)
     data = tmp_path / "bank1"
     data.mkdir()
     (data / "config.toml").write_text(CONFIG, encoding="utf-8")
-    return SimpleNamespace(start=start, data=data, notes=notes, server=pdf_server)
+    return SimpleNamespace(start=start, data=data, notes=notes, server=pdf_server, sftp=sftp)
 
 
 def _run_dir(data):
@@ -842,6 +874,28 @@ def test_a_page_that_moved_on_after_a_download_is_reopened(open_site):
     assert statements_fetch.still_on_page(page, account) is False  # now on the list
 
 
+def test_every_saved_file_is_uploaded_after_sign_out(whole_run, tmp_path):
+    site = FakeBank()
+    assert whole_run.start(site) == 0
+    sftp = whole_run.sftp
+    assert sorted(sftp.files) == EVERY_FILE
+    for name, body in sftp.files.items():
+        assert body == (whole_run.data / "data" / "statements" / name).read_bytes()
+    [(cfg, key, known_hosts)] = sftp.sessions  # one connection for every file
+    assert (cfg.folder, key, known_hosts) == ("/bank1", "made-up-sftp-key",
+                                              tmp_path / "known_hosts")
+    assert f"OK        upload: {INV} letter 1  (uploaded)" in _report(whole_run.data)
+
+
+def test_a_second_run_uploads_only_what_it_saved(whole_run):
+    assert whole_run.start(FakeBank()) == 0
+    whole_run.sftp.files.clear()
+    assert whole_run.start(FakeBank()) == 0
+    # The older letters were already saved, so they weren't downloaded or uploaded again
+    assert sorted(whole_run.sftp.files) == sorted(
+        set(EVERY_FILE) - {FILES[INV][0], FILES[INV][1]})
+
+
 def test_an_older_letter_is_saved_once_and_the_newest_ones_every_run(whole_run):
     assert whole_run.start(FakeBank()) == 0
     whole_run.server.fetches.clear()
@@ -867,7 +921,8 @@ def test_private_values_stay_out_of_the_run_folder(whole_run):
     assert whole_run.start(FakeBank()) == 0
     written = _written(whole_run.data)
     for private in (SITE.login_url, "/web/statements/", "9871", "8972", "7983", "FakeCard",
-                    NAME, "Disclosure", "Notice", USER, PASSWORD):
+                    NAME, "Disclosure", "Notice", USER, PASSWORD, SFTP_HOST, "made-up-sftp",
+                    "/bank1"):
         assert private not in written
     assert CHK in written
 
@@ -1001,6 +1056,11 @@ def test_dump_saves_one_page_of_each_kind_and_downloads_nothing(whole_run):
     assert "would save statement closing 2026-10-31 and 1 of 1 letter(s)" in report
     assert "would save single, multi closing 2026-10-31 and 0 of 2 letter(s)" in report
     assert PASSWORD not in _written(whole_run.data)
+
+
+def test_dump_uploads_nothing(whole_run):
+    assert whole_run.start(FakeBank(), "--dump") == 0
+    assert whole_run.sftp.sessions == []
 
 
 def test_dump_still_saves_a_page_it_cant_read(whole_run):

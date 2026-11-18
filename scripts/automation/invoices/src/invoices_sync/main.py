@@ -16,17 +16,15 @@ from automation_common.config import ConfigError, process_dir
 from automation_common.notify import send_notification
 from automation_common.run import Notifier, Run, Status
 from automation_common.secrets import SecretMasker, get_secret
+from automation_common.sftp import KEY_SECRET, Sftp, SftpFolder, known_hosts_path, open_folder
 from automation_common.sheets import Worksheet, open_worksheet
 from invoices_sync import PROCESS
-from invoices_sync.config import Config, Entity, Sftp, load_config
-from invoices_sync.fetch import FileSource, open_source
+from invoices_sync.config import Config, Entity, load_config
 from invoices_sync.parse import parse_lines
 from invoices_sync.store import save_raw
 
-KEY_SECRET = f"{PROCESS}/ssh-key"
-
 GetSecret = Callable[[str, SecretMasker], str | None]
-OpenSource = Callable[[Sftp, str, Path], AbstractContextManager[FileSource]]
+OpenSource = Callable[[Sftp, str, Path], AbstractContextManager[SftpFolder]]
 OpenWorksheet = Callable[[str, str, SecretMasker], Worksheet]
 
 log = logging.getLogger(__name__)
@@ -67,7 +65,7 @@ def load_stage(run: Run, data_dir: Path) -> Config | None:
     return cfg
 
 
-def fetch_entity(run: Run, source: FileSource, entity: Entity) -> list[str] | None:
+def fetch_entity(run: Run, source: SftpFolder, entity: Entity) -> list[str] | None:
     """Download, keep, and parse one file. Records the result; never raises."""
     step = "download"
     try:
@@ -92,9 +90,9 @@ def _keep_raw(run: Run, entity: Entity, raw: bytes) -> None:
         run.summary.record("files", entity.code, Status.FAILED, f"saving a copy: {_why(e)}")
 
 
-def fetch_stage(run: Run, cfg: Config, data_dir: Path,
+def fetch_stage(run: Run, cfg: Config, known_hosts: Path,
                 get_key: GetSecret = get_secret,
-                open_src: OpenSource = open_source) -> dict[str, list[str]]:
+                open_src: OpenSource = open_folder) -> dict[str, list[str]]:
     """One SFTP session for all entities. Returns the lines of each file that's usable."""
     entities = cfg.enabled_entities
     key = get_key(KEY_SECRET, run.masker)
@@ -104,7 +102,7 @@ def fetch_stage(run: Run, cfg: Config, data_dir: Path,
     fetched: dict[str, list[str]] = {}
     done: set[str] = set()
     try:
-        with open_src(cfg.sftp, key, data_dir / "known_hosts") as source:
+        with open_src(cfg.sftp, key, known_hosts) as source:
             for entity in entities:
                 lines = fetch_entity(run, source, entity)
                 done.add(entity.code)
@@ -142,14 +140,14 @@ def sheet_stage(run: Run, cfg: Config, fetched: dict[str, list[str]],
 def main(argv: list[str] | None = None, *,
          notifier: Notifier = send_notification,
          get_key: GetSecret = get_secret,
-         open_src: OpenSource = open_source,
+         open_src: OpenSource = open_folder,
          open_ws: OpenWorksheet = open_worksheet) -> int:
     args = parse_args(argv)
     data_dir = process_dir(PROCESS)
     with Run.start(PROCESS, data_dir, notifier=notifier) as run:
         cfg = load_stage(run, data_dir)
         if cfg is not None:
-            fetched = fetch_stage(run, cfg, data_dir, get_key, open_src)
+            fetched = fetch_stage(run, cfg, known_hosts_path(), get_key, open_src)
             if args.dump:
                 log.info("--dump: copies are in %s; nothing written to the sheet",
                          run.run_dir / "files")

@@ -1,10 +1,10 @@
 # invoices-sync configuration. Copy to C:\automation\invoices\config.toml and
 # replace the placeholders. Every text value is quoted. The SSH key goes in
-# Credential Manager as invoices/ssh-key, never here. The run fails with a clear
-# message until no placeholder is left.
+# Credential Manager as automation/sftp-key, shared with any job that uses this
+# server, never here. The run fails with a clear message until no placeholder is left.
 
 [sftp]
-host = "<server IP address or host name>"   # must match the known_hosts entry
+host = "<server IP address or host name>"   # must match the entry in C:\automation\known_hosts
 port = 22
 user = "<sftp user>"
 folder = "/<folder>"                        # as the SFTP login sees it, after any chroot

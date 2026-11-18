@@ -77,6 +77,7 @@ source = { editable = "common" }
 dependencies = [
     { name = "gspread" },
     { name = "keyring" },
+    { name = "paramiko" },
     { name = "playwright" },
 ]
 
@@ -84,6 +85,7 @@ dependencies = [
 requires-dist = [
     { name = "gspread", specifier = ">=6.2.1" },
     { name = "keyring", specifier = ">=25" },
+    { name = "paramiko", specifier = ">=4" },
     { name = "playwright", specifier = ">=1.51" },
 ]
 
@@ -442,14 +444,10 @@ version = "0.1.0"
 source = { editable = "invoices" }
 dependencies = [
     { name = "automation-common" },
-    { name = "paramiko" },
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "automation-common", editable = "common" },
-    { name = "paramiko", specifier = ">=4" },
-]
+requires-dist = [{ name = "automation-common", editable = "common" }]
 
 [[package]]
 name = "invoke"

@@ -5,7 +5,6 @@ description = "Copy each entity's invoice list from an SFTP server to its block 
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "automation-common",
-    "paramiko>=4",
 ]
 
 [project.scripts]

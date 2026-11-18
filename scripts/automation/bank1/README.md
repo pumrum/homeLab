@@ -80,6 +80,22 @@ Each row also has a control that opens the document for viewing. The run never u
 These are in `ROW_TYPES` and the selector lists in `statements_fetch.py`, and which rows to
 save is in `plan_items` in `parse.py`.
 
+### Uploading to the SFTP folder
+
+After signing out, the run opens one SFTP connection and uploads each file it saved in this
+run to the `[sftp]` folder in the config, under the same name. That's the server the invoices
+job reads from, with the same login and the same key. Only this run's files go: an older letter
+it skipped as already saved isn't uploaded again, and a file it didn't save isn't either. The
+local copy always stays.
+
+- **Each upload replaces the file already there.** It's written under a temporary name, then
+  renamed, so a half-written PDF never sits under the real name.
+- **Each upload is its own line in the report,** like `upload: <label> single`. A failed upload
+  fails that file and the run, but the other files still upload. Running again saves and
+  uploads the newest statements again. An older letter whose upload failed isn't downloaded or
+  uploaded again: copy it from `data\statements\` by hand.
+- **`--dump` and `--capture` upload nothing.**
+
 ### Checking it's the right account
 
 Before anything downloads, the heading above the statements, like `<name> (...1234)`, must show
@@ -105,6 +121,8 @@ site's menus. That could come later if links turn out to expire often.
 | A download menu without the standard PDF | That file fails. The rest still run. `FAIL` |
 | No PDF arrives, or a statement names another account or date | Not saved. That file fails, and it stays in `downloads\`. `FAIL` |
 | Sign-out fails | Only a warning in `run.log`. The statements are already saved, and the site ends idle sessions itself |
+| An upload fails | That file fails. Its local copy stays, and the other files still upload. `FAIL` |
+| No `[sftp]` section, no `automation/sftp-key`, or the SFTP connection fails | Every saved file's upload fails. The local copies stay. `FAIL` |
 
 **Every failure saves what's on screen** to the newest `C:\automation\bank1\runs\<timestamp>\`
 folder, as `fail_NN.png` and `fail_NN_page.txt`, with the reason in `report.txt` and `run.log`.
@@ -231,6 +249,7 @@ words come from that test.
 **Not yet run:**
 
 - Choosing **Get a notification** on the real site, and whether **Next** still follows it
+- Uploading to the SFTP folder. It's tested against a fake server only
 - Looking back a year when the newest year has no statement. The year filter's selectors come
   from the outline, but it has never been clicked
 - Verification timing out
@@ -279,6 +298,13 @@ Copy-Item bank1\config.example.toml C:\automation\bank1\config.toml
 Fill in `login_url`, `name_in_files`, and for each account its `statements_url` and `suffix`.
 Copy each statements address from Edge's address bar while that account's statements page is
 open.
+
+For `bank1-statements`' uploads, fill in `[sftp]`: the invoices job's `host`, `port`, and
+`user`, with `folder = "/bank1"`. On the server, `/bank1` is a folder inside the login's chroot,
+owned by the login, so it can write there. The key and host key are shared with the invoices
+job, so on a machine that already runs it, there's nothing more to set up. Otherwise, follow
+the invoices README's [Set up each machine](../invoices/README.md#set-up-each-machine) for
+`automation/sftp-key` and `C:\automation\known_hosts`.
 
 For `bank1-activity`, also fill in each account's `activity_url`, copied the same way from its
 download account activity page, `activity_start`, and `abbreviation`. For each account with a
