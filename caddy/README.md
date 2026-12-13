@@ -6,6 +6,7 @@ Latest tested version: v2.11.2
 
 > **TODO:**
 > - Create git pull and compare scripts
+> - apt-mark hold caddy to prevent apt-upgrade from upgrading caddy; instead use 'caddy upgrade'
 
 ---
 
