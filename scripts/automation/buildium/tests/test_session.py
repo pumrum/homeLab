@@ -59,8 +59,16 @@ def test_the_final_event_names_mfa_only_when_it_stopped_a_sign_in(run):
     assert final_event(run.summary) == "mfa_failed"
 
 
+def test_the_final_event_names_the_bot_check_over_mfa(run):
+    run.summary.record("login", "entity1", Status.FAILED, "LoginError: MFA was not completed")
+    run.summary.record("login", "entity2", Status.FAILED,
+                       "BotCheckError: the site's bot check (reCAPTCHA) refused the sign-in")
+    assert final_event(run.summary) == "bot_check_failed"
+
+
 def test_the_final_event_names_mfa_setup_over_any_other_failure(run):
     run.summary.record("login", "entity1", Status.FAILED, "LoginError: MFA was not completed")
     run.summary.record("login", "entity2", Status.FAILED,
                        "MfaSetupError: the site wants two-factor authentication set up")
+    run.summary.record("login", "entity3", Status.FAILED, "BotCheckError: refused")
     assert final_event(run.summary) == "mfa_setup_needed"

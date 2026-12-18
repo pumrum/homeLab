@@ -67,6 +67,12 @@ message = "FAIL: MFA needed"
 title = "{command}"
 message = "FAIL: MFA setup needed"
 
+# When the site's bot check (reCAPTCHA) refused a sign-in or showed a challenge, instead of
+# [notifications.fail] and [notifications.mfa_failed].
+[notifications.bot_check_failed]
+title = "{command}"
+message = "FAIL: reCAPTCHA"
+
 # Sent during the run, when a sign-in is waiting for the emailed MFA link. This one can
 # also use that entity's {abbreviation} and {key}.
 [notifications.mfa_needed]

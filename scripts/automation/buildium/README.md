@@ -119,7 +119,7 @@ a deliberate exception to the usual rule of carrying on with the next item.
 | Situation | Result |
 | --- | --- |
 | The spreadsheet or a tab it will write can't be opened, such as a wrong or deleted `spreadsheet_id` | Checked before the browser starts, so the run stops without signing in or exporting. `FAIL`. Skipped by `--dump` and `--entity`, which never write |
-| Any entity's sign-in, export, or cleaning fails | The run stops and writes nothing. `FAIL` |
+| Any entity's sign-in, export, or cleaning fails | The run stops and writes nothing. `FAIL`, or `FAIL: reCAPTCHA`, `FAIL: MFA needed`, or `FAIL: MFA setup needed` when that's what stopped a sign-in |
 | Sign-out fails, even after the last entity | The run stops and writes nothing. `FAIL` |
 | Two entities' exports share an entry | Writes nothing. `FAIL`. All entities share one browser, so one may be another's data |
 | The same `Id` and `PostingId` appear twice in an export | Kept, and counted in `report.txt` |
@@ -185,7 +185,7 @@ A run on November 5, 2026 saves `2026-10\2026-10-31_<system>_Ledger_<abbreviatio
 | The site asks for an authenticator code, with no key stored | The same: the run stops with `FAIL: MFA setup needed`, before sending a code |
 | The site doesn't accept the authenticator code | That entity fails after 30 seconds. Never retried, so it can't lock the account |
 | Rejected email or password | That entity fails after 30 seconds. Never retried, so it can't lock the account |
-| CAPTCHA challenge showing | That entity fails right away. Never worked around |
+| CAPTCHA challenge showing, or the bot check refuses the sign-in | That entity fails right away. Never worked around. The final notification says `FAIL: reCAPTCHA` |
 | No credential for an entity | That entity fails. The next one still runs |
 | The PDF names another owner or period | Not saved. That entity fails, and the PDF stays in the run folder under `downloads\` |
 | No PDF arrives | That entity fails. The next one still runs |
@@ -198,7 +198,9 @@ the reason in `report.txt` and `run.log`. A failure after sign-in also saves
 `buildium-statements`.
 
 These are the default words. `[notifications.<event>]` blocks in `config.toml` change them:
-`pass`, `fail`, `mfa_failed`, and `mfa_setup_needed` at the end of a run, and `mfa_needed` during it. Only
+`pass`, `fail`, `mfa_failed`, `mfa_setup_needed`, and `bot_check_failed` at the end of a run, and
+`mfa_needed` during it. When more than one applies, `mfa_setup_needed` wins, then
+`bot_check_failed`, then `mfa_failed`. Only
 `mfa_needed` can use `{abbreviation}` and `{key}`, so the rest never name an entity. An
 abbreviation goes to Home Assistant and your phone in that push, and stays masked in the run
 folder. See `config.example.toml`.
@@ -214,7 +216,7 @@ folder. See `config.example.toml`.
 | Asks for an authenticator code | Makes the code from the key in `buildium/<key>/totp`, types it once, and clicks `Verify`. Checks `Remember my device` first, so the site asks less often |
 | Asks to set up two-factor authentication | Stops the run. See the table above |
 | The form stays gone with no app yet | Treated as MFA. Sends the push and waits up to 5 minutes |
-| The site's bot check refuses the sign-in or shows a challenge | Fails at once. With `buildium-gl --interactive`, waits up to 10 minutes for you to sign in by hand |
+| The site's bot check refuses the sign-in or shows a challenge | Fails at once, and the final notification says `FAIL: reCAPTCHA`. With `buildium-gl --interactive`, waits up to 10 minutes for you to sign in by hand |
 | The app, with its Account menu showing | Signed in |
 | An app address with no Account menu yet | On the way to or from the sign-in server, so it keeps waiting |
 

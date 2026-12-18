@@ -437,7 +437,7 @@ def _wait_for_person(page: Page, site: Site, t: Timeouts, why: BotCheckError,
     deadline = time.monotonic() + t.person / 1000
     while not _in_app(page, site):
         if time.monotonic() > deadline:
-            raise LoginError(f"{why}, and nobody signed in by hand within {minutes} minutes")
+            raise BotCheckError(f"{why}, and nobody signed in by hand within {minutes} minutes")
         page.wait_for_timeout(POLL_MS)
 
 

@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org/). The robot runs
 
 ## Unreleased
 
+- When the site's bot check (reCAPTCHA) stops a sign-in, the final notification now says
+  `FAIL: reCAPTCHA` instead of `FAIL`. `[notifications.bot_check_failed]` changes its words.
 - After an entity signs out, the next one signs in on the sign-in form the site landed on,
   instead of loading the sign-in address again, which made sign-ins fail. A page without a
   usable form still loads the address. This covers every command in this package.

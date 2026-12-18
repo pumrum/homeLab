@@ -550,7 +550,8 @@ def test_a_bot_check_fails_when_nobody_signs_in(open_site):
     site = FakeSite(auth_server=True, refuse_with=CAPTCHA_FAILED)
     calls = []
     short = replace(REJECTED, person=1_000)
-    with pytest.raises(LoginError, match="nobody signed in by hand"):
+    # Still a bot check, so the notification says reCAPTCHA
+    with pytest.raises(BotCheckError, match="nobody signed in by hand"):
         sign_in(open_site(site), SITE, CRED, short, wait_for_person=lambda: calls.append("asked"))
     assert calls == ["asked"]
     assert len(site.logins) == 1
@@ -1000,6 +1001,16 @@ def test_a_missing_authenticator_key_stops_the_run_and_says_so(whole_run):
     assert "no TOTP key is stored" in _report(whole_run.data)
 
 
+@pytest.mark.parametrize("site", [
+    lambda: FakeSite(auth_server=True, refuse_with=CAPTCHA_FAILED),
+    lambda: FakeSite(challenge=True),
+], ids=["refused", "visible challenge"])
+def test_a_bot_check_says_recaptcha_in_the_notification(whole_run, site):
+    assert whole_run.start(site()) == 1
+    assert whole_run.notes == [{"title": "buildium-statements", "message": "FAIL: reCAPTCHA"}]
+    assert "BotCheckError" in _report(whole_run.data)
+
+
 def test_the_mfa_setup_page_stops_the_run_and_says_so(whole_run):
     site = FakeSite(mfa_setup={"one@example.invalid"})
     assert whole_run.start(site) == 1
@@ -1310,6 +1321,13 @@ def test_mfa_failing_says_so(whole_run, gl_csv_of):
     assert _gl_run(whole_run, FakeSite(mfa=True), gl_csv_of, timeouts=NO_MFA) == 1
     assert whole_run.notes[0]["message"] == "ONELLC: MFA link needed"
     assert whole_run.notes[-1] == {"title": "buildium-gl", "message": "FAIL: MFA needed"}
+
+
+def test_a_bot_check_stops_the_gl_run_and_says_recaptcha(whole_run, gl_csv_of):
+    site = FakeSite(auth_server=True, refuse_with=CAPTCHA_FAILED)
+    assert _gl_run(whole_run, site, gl_csv_of) == 1
+    assert len(site.logins) == 1
+    assert whole_run.notes == [{"title": "buildium-gl", "message": "FAIL: reCAPTCHA"}]
 
 
 def test_mfa_setup_stops_the_gl_run_and_says_so(whole_run, gl_csv_of):
