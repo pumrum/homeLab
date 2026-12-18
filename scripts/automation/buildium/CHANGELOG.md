@@ -5,6 +5,10 @@ Versions follow [Semantic Versioning](https://semver.org/). The robot runs
 
 ## Unreleased
 
+- When the site asks to set up two-factor authentication after the password, the run now stops
+  at once without clicking anything or sending the MFA push, and the final notification says
+  `FAIL: MFA setup needed`. `[notifications.mfa_setup_needed]` changes its words. This covers
+  every command in this package.
 - Add `buildium-gl`: for each entity it signs in, exports the general ledger as CSV for each
   accounting method, and cleans it. Once every entity has worked, it replaces the master tab in a
   Google Sheet. Writing an entity's Cash view to its own tab is off unless that entity's

@@ -23,7 +23,7 @@ from automation_common.run import Notifier, Run, Status
 from buildium_portal import PROCESS
 from buildium_portal.capture import capture
 from buildium_portal.config import NOTIFICATIONS, Config, Entity, load_config
-from buildium_portal.login import SignOutError
+from buildium_portal.login import MfaSetupError, SignOutError
 from buildium_portal.parse import (
     check_statement,
     pdf_text,
@@ -103,7 +103,10 @@ def statement_stage(run: Run, page: Page, cfg: Config, entity: Entity, period_en
 
 def process_entity(run: Run, ctx: BrowserContext, cfg: Config, entity: Entity,
                    period_end: dt.date, data_dir: Path, dump: bool) -> None:
-    """Sign in, get the statement, and sign out. Only a failed sign-out raises."""
+    """Sign in, get the statement, and sign out.
+
+    Only a failed sign-out, or the site asking to set up MFA, raises: either stops the run.
+    """
     observer = dump_observer(run, ctx, entity) if dump else _ignore
     reached = False
     try:
@@ -111,7 +114,7 @@ def process_entity(run: Run, ctx: BrowserContext, cfg: Config, entity: Entity,
             reached = True
             run.summary.record("login", entity.key, Status.OK)
             statement_stage(run, page, cfg, entity, period_end, data_dir, dump, observer)
-    except SignOutError:
+    except (SignOutError, MfaSetupError):
         raise
     except Exception as e:  # noqa: BLE001 - a sign-in failure stops only this entity
         run.summary.record("browser" if reached else "login", entity.key, Status.FAILED, why(e))
@@ -122,7 +125,11 @@ def process_entity(run: Run, ctx: BrowserContext, cfg: Config, entity: Entity,
 
 def browser_stage(run: Run, cfg: Config, entities: tuple[Entity, ...], period_end: dt.date,
                   data_dir: Path, dump: bool) -> None:
-    """One browser for all entities, one at a time. A failed sign-out stops the rest."""
+    """One browser for all entities, one at a time.
+
+    A failed sign-out stops the rest, and so does the site asking to set up MFA: a person has
+    to do that, and every other sign-in would likely land on the same page.
+    """
     remaining = list(entities)
     current = "site"
     try:
@@ -134,6 +141,10 @@ def browser_stage(run: Run, cfg: Config, entities: tuple[Entity, ...], period_en
     except SignOutError as e:
         stage = "sign-out"
         run.summary.record(stage, current, Status.FAILED, why(e))
+    except MfaSetupError as e:
+        stage = "MFA setup"
+        run.summary.record("login", current, Status.FAILED, why(e))
+        run.summary.record("statement", current, Status.FAILED, "not processed: sign-in failed")
     except Exception as e:  # noqa: BLE001 - record and let the summary report it
         stage = "browser"
         run.summary.record(stage, current, Status.FAILED, why(e))

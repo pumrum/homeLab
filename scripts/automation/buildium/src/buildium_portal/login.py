@@ -9,7 +9,8 @@ in, the browser passes through app addresses with nobody signed in, so the app c
 its Account menu shows, never from the address alone.
 
 The MFA page's structure isn't known, so it's anything that isn't the sign-in form or the
-app once the page has settled.
+app once the page has settled. The one exception is the page asking to set up two-factor
+authentication: that takes a person, so it stops the run at once and nothing on it is clicked.
 
 The page loads reCAPTCHA all the time, with a badge, so only a visible challenge or the sign-in
 server's refusal counts as a person-check. It's never worked around: a run stops, or with
@@ -65,11 +66,23 @@ BOT_CHECK = [
 ]
 # The sign-in server's own error box, shown above the form after a failed sign-in
 FORM_ERROR = [".form-error-alert .alert__label", ".form-error-alert .alert"]
+# The page after the password that asks to set up two-factor authentication. Matched by its
+# words, since its structure isn't known
+MFA_SETUP = [
+    ":text-is('Two-Factor Authentication Required')",
+    ":text-is('Set up two-factor authentication')",
+    "button:text-is('Set up now')",
+    "a:text-is('Set up now')",
+]
 POLL_MS = 100
 
 
 class LoginError(Exception):
     """Sign-in didn't finish. The message never holds the address's query or a secret."""
+
+
+class MfaSetupError(LoginError):
+    """The site wants two-factor authentication set up, which takes a person."""
 
 
 class BotCheckError(LoginError):
@@ -137,6 +150,12 @@ def _check_bot_wall(page: Page) -> None:
         raise BotCheckError(f"the site is showing a CAPTCHA or bot check ({selector})")
 
 
+def _check_mfa_setup(page: Page) -> None:
+    found, selector = find_first([page], MFA_SETUP, 0)
+    if found is not None:
+        raise MfaSetupError(f"the site wants two-factor authentication set up ({selector})")
+
+
 def sign_out(page: Page, site: Site, timeouts: Timeouts | None = None,
              observer: Observer = _ignore) -> None:
     """Account, then Sign out, then wait to leave the app. Raises SignOutError otherwise.
@@ -192,6 +211,7 @@ def _open_login_form(page: Page, site: Site, t: Timeouts) -> Step:
             return Step.LOGIN
         if _in_app(page, site):
             return Step.SIGNED_IN
+        _check_mfa_setup(page)  # a session left on it by an earlier sign-in
         if time.monotonic() > deadline:
             raise LoginError(f"neither the sign-in form nor the app appeared on {_path(page)}")
         page.wait_for_timeout(POLL_MS)
@@ -256,6 +276,7 @@ def _wait_after_submit(page: Page, site: Site, t: Timeouts) -> Step:
             if now > deadline:
                 raise LoginError("the site did not accept the email and password")
         else:
+            _check_mfa_setup(page)  # at once, without waiting for the page to settle
             form_gone_since = form_gone_since or now
             if now - form_gone_since >= t.mfa_settle_s:
                 return Step.OTHER
@@ -269,6 +290,7 @@ def _wait_for_mfa(page: Page, site: Site, t: Timeouts, on_mfa: OnMfa) -> None:
     on_mfa()
     deadline = time.monotonic() + t.mfa / 1000
     while not _in_app(page, site):
+        _check_mfa_setup(page)  # in case it shows only after the page settled
         if time.monotonic() > deadline:
             raise LoginError(f"MFA was not completed within {seconds} seconds")
         page.wait_for_timeout(POLL_MS)
@@ -315,5 +337,6 @@ def sign_in(page: Page, site: Site, credential: Credential, timeouts: Timeouts |
         return
     if step is not Step.SIGNED_IN:
         observer("mfa")
+        _check_mfa_setup(page)  # before the push, which asks for an emailed link
         _wait_for_mfa(page, site, t, on_mfa or (lambda: None))
     log.info("sign-in: signed in")

@@ -61,6 +61,12 @@ message = "FAIL"
 title = "{command}"
 message = "FAIL: MFA needed"
 
+# When the site asked to set up two-factor authentication, which stops the run, instead of
+# [notifications.fail].
+[notifications.mfa_setup_needed]
+title = "{command}"
+message = "FAIL: MFA setup needed"
+
 # Sent during the run, when a sign-in is waiting for the emailed MFA link. This one can
 # also use that entity's {abbreviation} and {key}.
 [notifications.mfa_needed]

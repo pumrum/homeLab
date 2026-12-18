@@ -31,6 +31,7 @@ from buildium_portal.gl_parse import EXPECTED_COLUMNS
 from buildium_portal.login import (
     BotCheckError,
     LoginError,
+    MfaSetupError,
     SignOutError,
     Step,
     Timeouts,
@@ -47,6 +48,12 @@ HOME = "/manager/app/home"
 LEDGER = "/manager/app/ledger"
 GL_REPORT = "/manager/app/reports/Financials/GeneralLedger"
 MFA ="/manager/public/authentication/verify"
+MFA_SETUP = "/manager/public/authentication/two-factor-setup"
+# Like the site's page asking to set up two-factor authentication: the same words, made-up markup
+MFA_SETUP_PAGE = """<div class="card">
+<div class="card__header">Set up two-factor authentication</div>
+<h2>Two-Factor Authentication Required</h2><p>Protecting your information is important.</p>
+<button class="btn" onclick="location = '/setup-started'">Set up now</button></div>"""
 # The newer flow: the sign-in address goes through an app page with no menu to a separate
 # sign-in server, and after signing in comes back through another one
 AUTH = "https://auth.example.invalid"
@@ -258,11 +265,12 @@ class FakeSite:
 
     def __init__(self, signed_in_as=None, mfa=False, reject=False,
                  challenge=False, sign_out_works=True, pdf_for=None, pad_dates=False,
-                 sign_out_cover="", auth_server=False, refuse_with=None):
+                 sign_out_cover="", auth_server=False, refuse_with=None, mfa_setup=False):
         self.user = signed_in_as
         self.refuse_with = refuse_with  # the sign-in server's error box text
         self.auth_server = auth_server
         self.mfa = mfa  # True, or the set of users who get asked
+        self.mfa_setup = mfa_setup  # True, or the set of users asked to set up two-factor
         self.reject = reject
         self.challenge = challenge
         self.sign_out_works = sign_out_works
@@ -339,6 +347,8 @@ class FakeSite:
             return self._html(route, page)
         if path == MFA:
             return self._html(route, "<h1>Check your email for a link</h1>")
+        if path == MFA_SETUP:
+            return self._html(route, MFA_SETUP_PAGE)
         if path.startswith("/manager/app"):
             if self.user is None:
                 return self._go(route, APP_LOGIN if self.auth_server else LOGIN)
@@ -356,6 +366,8 @@ class FakeSite:
         self.user = email
         home = f"{HOST}{APP_RETURN}" if self.auth_server else HOME
         go = MFA if self._wants_mfa(email) else home
+        if self.mfa_setup is True or (self.mfa_setup and email in self.mfa_setup):
+            go = MFA_SETUP
         return route.fulfill(status=200, content_type="application/json",
                              body=json.dumps({"go": go}))
 
@@ -569,6 +581,20 @@ def test_mfa_times_out_after_notifying(open_site):
         sign_in(open_site(FakeSite(mfa=True)), SITE, CRED, NO_MFA,
                 on_mfa=lambda: calls.append("notified"))
     assert calls == ["notified"]
+
+
+def test_the_mfa_setup_page_stops_at_once_without_a_push_or_a_click(open_site):
+    site = FakeSite(mfa_setup=True)
+    calls = []
+    started = time.monotonic()
+    # Waiting for MFA would take the full roomy wait, so a quick stop shows it didn't
+    with pytest.raises(MfaSetupError, match="two-factor authentication set up"):
+        sign_in(open_site(site), SITE, CRED, replace(FAST, mfa_settle_s=5),
+                on_mfa=lambda: calls.append("notified"))
+    assert time.monotonic() - started < 5
+    assert calls == []
+    assert "/setup-started" not in site.paths
+    assert len(site.logins) == 1
 
 
 def test_a_normal_sign_in_never_notifies(open_site):
@@ -795,6 +821,20 @@ def test_an_mfa_failure_doesnt_stop_the_next_entity(whole_run):
     assert whole_run.start(site, timeouts=NO_MFA) == 1
     assert _saved(whole_run.data) == [TWO_FILE]
     assert "not processed: sign-in failed" in _report(whole_run.data)
+
+
+def test_the_mfa_setup_page_stops_the_run_and_says_so(whole_run):
+    site = FakeSite(mfa_setup={"one@example.invalid"})
+    assert whole_run.start(site) == 1
+    assert len(site.logins) == 1  # the second entity never signs in
+    assert _saved(whole_run.data) == []
+    assert whole_run.notes == [{"title": "buildium-statements",
+                                "message": "FAIL: MFA setup needed"}]
+    report = _report(whole_run.data)
+    assert "MfaSetupError" in report
+    assert "not processed: MFA setup failed" in report
+    run_dir = _run_dir(whole_run.data)
+    assert MFA_SETUP in (run_dir / "fail_01_page.txt").read_text(encoding="utf-8")
 
 
 def test_a_wrong_password_saves_a_screenshot_and_no_trace(whole_run):
@@ -1093,6 +1133,13 @@ def test_mfa_failing_says_so(whole_run, gl_csv_of):
     assert _gl_run(whole_run, FakeSite(mfa=True), gl_csv_of, timeouts=NO_MFA) == 1
     assert whole_run.notes[0]["message"] == "ONELLC: MFA link needed"
     assert whole_run.notes[-1] == {"title": "buildium-gl", "message": "FAIL: MFA needed"}
+
+
+def test_mfa_setup_stops_the_gl_run_and_says_so(whole_run, gl_csv_of):
+    site = FakeSite(mfa_setup=True)
+    assert _gl_run(whole_run, site, gl_csv_of) == 1
+    assert len(site.logins) == 1
+    assert whole_run.notes == [{"title": "buildium-gl", "message": "FAIL: MFA setup needed"}]
 
 
 def test_entity_exports_only_that_one(whole_run, gl_csv_of):

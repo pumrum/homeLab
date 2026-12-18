@@ -181,6 +181,7 @@ A run on November 5, 2026 saves `2026-10\2026-10-31_<system>_Ledger_<abbreviatio
 | --- | --- |
 | The site asks for MFA | A push names the entity's abbreviation, then it waits 5 minutes. See below |
 | MFA isn't finished in time | That entity fails. The next one still runs. The final notification says `FAIL: MFA needed` |
+| The site asks to set up two-factor authentication | The run stops at once, with no push and nothing clicked. The final notification says `FAIL: MFA setup needed`. Set it up by hand, then run again |
 | Rejected email or password | That entity fails after 30 seconds. Never retried, so it can't lock the account |
 | CAPTCHA challenge showing | That entity fails right away. Never worked around |
 | No credential for an entity | That entity fails. The next one still runs |
@@ -195,7 +196,7 @@ the reason in `report.txt` and `run.log`. A failure after sign-in also saves
 `buildium-statements`.
 
 These are the default words. `[notifications.<event>]` blocks in `config.toml` change them:
-`pass`, `fail`, and `mfa_failed` at the end of a run, and `mfa_needed` during it. Only
+`pass`, `fail`, `mfa_failed`, and `mfa_setup_needed` at the end of a run, and `mfa_needed` during it. Only
 `mfa_needed` can use `{abbreviation}` and `{key}`, so the rest never name an entity. An
 abbreviation goes to Home Assistant and your phone in that push, and stays masked in the run
 folder. See `config.example.toml`.
@@ -206,6 +207,7 @@ folder. See `config.example.toml`.
 | --- | --- |
 | Already signed in, with the app's Account menu showing | Signs that session out first, because it may be another entity's |
 | Sign-in form | Fills in the email and password once from `buildium/<key>`, then clicks `Sign in` |
+| Asks to set up two-factor authentication | Stops the run. See the table above |
 | The form stays gone with no app yet | Treated as MFA. Sends the push and waits up to 5 minutes |
 | The site's bot check refuses the sign-in or shows a challenge | Fails at once. With `buildium-gl --interactive`, waits up to 10 minutes for you to sign in by hand |
 | The app, with its Account menu showing | Signed in |
