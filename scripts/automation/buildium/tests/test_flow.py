@@ -294,8 +294,9 @@ class FakeSite:
     def __init__(self, signed_in_as=None, mfa=False, reject=False,
                  challenge=False, sign_out_works=True, pdf_for=None, pad_dates=False,
                  sign_out_cover="", auth_server=False, refuse_with=None, mfa_setup=False,
-                 totp=False):
+                 totp=False, signed_out_to=LOGIN):
         self.user = signed_in_as
+        self.signed_out_to = signed_out_to  # where the site goes after Sign out
         self.refuse_with = refuse_with  # the sign-in server's error box text
         self.auth_server = auth_server
         self.mfa = mfa  # True, or the set of users who get asked
@@ -369,7 +370,7 @@ class FakeSite:
             return self._api_login(route, json.loads(request.post_data))
         if path == "/sign-out":
             self.user = None
-            return self._go(route, LOGIN)
+            return self._go(route, self.signed_out_to)
         if path == LOGIN:
             if self.auth_server:
                 return self._go(route, APP_LOGIN)
@@ -549,7 +550,8 @@ def test_a_bot_check_fails_when_nobody_signs_in(open_site):
     site = FakeSite(auth_server=True, refuse_with=CAPTCHA_FAILED)
     calls = []
     short = replace(REJECTED, person=1_000)
-    with pytest.raises(LoginError, match="nobody signed in by hand"):
+    # Still a bot check, so the notification says reCAPTCHA
+    with pytest.raises(BotCheckError, match="nobody signed in by hand"):
         sign_in(open_site(site), SITE, CRED, short, wait_for_person=lambda: calls.append("asked"))
     assert calls == ["asked"]
     assert len(site.logins) == 1
@@ -713,6 +715,43 @@ def test_a_normal_sign_in_never_notifies(open_site):
     calls = []
     sign_in(open_site(FakeSite()), SITE, CRED, FAST, on_mfa=lambda: calls.append("notified"))
     assert calls == []
+
+
+@pytest.mark.parametrize("auth_server", [False, True])
+def test_the_next_sign_in_uses_the_form_the_sign_out_left(open_site, auth_server):
+    site = FakeSite(auth_server=auth_server)
+    page = open_site(site)
+    sign_in(page, SITE, CRED, FAST)
+    sign_out(page, SITE, FAST)
+    loads = site.paths.count(LOGIN)
+    sign_in(page, SITE, CRED, FAST)
+    assert site.paths.count(LOGIN) == loads  # no new load of the sign-in address
+    assert urlsplit(page.url).path == HOME
+    assert len(site.logins) == 2
+
+
+def test_a_sign_out_that_lands_elsewhere_loads_the_sign_in_address(open_site):
+    site = FakeSite(signed_out_to="/signed-out")
+    page = open_site(site)
+    sign_in(page, SITE, CRED, FAST)
+    sign_out(page, SITE, FAST)
+    loads = site.paths.count(LOGIN)
+    # The page never shows the form, so this waits out field before loading the address
+    sign_in(page, SITE, CRED, NO_FORM)
+    assert site.paths.count(LOGIN) == loads + 1
+    assert urlsplit(page.url).path == HOME
+
+
+def test_a_form_showing_an_error_isnt_reused(open_site):
+    site = FakeSite(auth_server=True, refuse_with="Something went wrong")
+    page = open_site(site)
+    with pytest.raises(LoginError):
+        sign_in(page, SITE, CRED, REJECTED)
+    loads = site.paths.count(LOGIN)
+    site.refuse_with = None
+    sign_in(page, SITE, CRED, FAST)
+    assert site.paths.count(LOGIN) == loads + 1
+    assert urlsplit(page.url).path == HOME
 
 
 def test_sign_out_uses_the_account_menu(open_site):
@@ -882,6 +921,8 @@ def test_a_normal_run_saves_each_entitys_statement_and_signs_out(whole_run):
     assert _saved(whole_run.data) == [ONE_FILE, TWO_FILE]
     assert [login["email"] for login in site.logins] == list(USERS)
     assert site.paths.count("/sign-out") == 2
+    # Loaded once at the start, then left by each sign-out: the second entity used that one
+    assert site.paths.count(LOGIN) == 3
     assert site.user is None
     assert whole_run.notes == [{"title": "buildium-statements", "message": "PASS"}]
 
@@ -958,6 +999,16 @@ def test_a_missing_authenticator_key_stops_the_run_and_says_so(whole_run):
     assert len(site.logins) == 1
     assert whole_run.notes[-1]["message"] == "FAIL: MFA setup needed"
     assert "no TOTP key is stored" in _report(whole_run.data)
+
+
+@pytest.mark.parametrize("site", [
+    lambda: FakeSite(auth_server=True, refuse_with=CAPTCHA_FAILED),
+    lambda: FakeSite(challenge=True),
+], ids=["refused", "visible challenge"])
+def test_a_bot_check_says_recaptcha_in_the_notification(whole_run, site):
+    assert whole_run.start(site()) == 1
+    assert whole_run.notes == [{"title": "buildium-statements", "message": "FAIL: reCAPTCHA"}]
+    assert "BotCheckError" in _report(whole_run.data)
 
 
 def test_the_mfa_setup_page_stops_the_run_and_says_so(whole_run):
@@ -1270,6 +1321,13 @@ def test_mfa_failing_says_so(whole_run, gl_csv_of):
     assert _gl_run(whole_run, FakeSite(mfa=True), gl_csv_of, timeouts=NO_MFA) == 1
     assert whole_run.notes[0]["message"] == "ONELLC: MFA link needed"
     assert whole_run.notes[-1] == {"title": "buildium-gl", "message": "FAIL: MFA needed"}
+
+
+def test_a_bot_check_stops_the_gl_run_and_says_recaptcha(whole_run, gl_csv_of):
+    site = FakeSite(auth_server=True, refuse_with=CAPTCHA_FAILED)
+    assert _gl_run(whole_run, site, gl_csv_of) == 1
+    assert len(site.logins) == 1
+    assert whole_run.notes == [{"title": "buildium-gl", "message": "FAIL: reCAPTCHA"}]
 
 
 def test_mfa_setup_stops_the_gl_run_and_says_so(whole_run, gl_csv_of):

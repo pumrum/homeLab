@@ -36,6 +36,7 @@ NOTIFICATIONS = {
     **STANDARD_NOTIFICATIONS,
     "mfa_failed": Template("{command}", "FAIL: MFA needed"),
     "mfa_setup_needed": Template("{command}", "FAIL: MFA setup needed"),
+    "bot_check_failed": Template("{command}", "FAIL: reCAPTCHA"),
     "mfa_needed": Template("{command}", "{abbreviation}: MFA link needed",
                            RUN_VARIABLES | {"key", "abbreviation"}),
 }
