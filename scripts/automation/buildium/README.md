@@ -235,7 +235,10 @@ screenshot, because it no longer shows once setup is done, so it couldn't be dum
 change, it counts as an emailed-link MFA page instead: the run sends the push, waits, and ends with
 `FAIL: MFA needed` rather than `FAIL: MFA setup needed`.
 
-Signing the next entity in on the form the last sign-out left hasn't run on the real site yet.
+Signing the next entity in on the form the last sign-out left ran on the real site on
+2026-12-18: an attended `buildium-gl --dump` signed all four entities in, three of them on the
+form the previous sign-out left. No entity got the code page on that run, so the code page right
+after a reused form hasn't been seen. `FAIL: reCAPTCHA` hasn't been seen on the real site.
 
 **So does an emailed MFA link.** The site emails a link. When the push arrives, open the email
 and the link, and the job's browser moves on by itself. If that's not done in time, the run ends
