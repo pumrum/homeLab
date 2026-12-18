@@ -219,8 +219,17 @@ folder. See `config.example.toml`.
 **Authenticator codes work in an unattended run.** The code is made from the entity's stored
 key, the same way a phone's authenticator app makes it, so nobody has to act. A code with under 5
 seconds left, or one this run already sent, waits for the next one, which takes at most 30
-seconds. The code page is found by its words, `Let's verify your identity`, since its structure
-isn't known yet.
+seconds.
+
+On 2026-12-18 an attended `buildium-gl --dump` run on the real site found the code page, checked
+`Remember my device`, sent the code, and signed in. The field, the checkbox, and `Verify` are
+found by the page's own IDs and classes, taken from that run's dump. On that page `Verify` is a
+link, and a styled box covers the checkbox, so the run clicks the checkbox's label.
+
+The page asking to set up two-factor authentication is matched only by its words, from a
+screenshot, because it no longer shows once setup is done, so it couldn't be dumped. If its words
+change, it counts as an emailed-link MFA page instead: the run sends the push, waits, and ends with
+`FAIL: MFA needed` rather than `FAIL: MFA setup needed`.
 
 **So does an emailed MFA link.** The site emails a link. When the push arrives, open the email
 and the link, and the job's browser moves on by itself. If that's not done in time, the run ends
