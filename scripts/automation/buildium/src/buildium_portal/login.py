@@ -9,8 +9,11 @@ in, the browser passes through app addresses with nobody signed in, so the app c
 its Account menu shows, never from the address alone.
 
 The MFA page's structure isn't known, so it's anything that isn't the sign-in form or the
-app once the page has settled. The one exception is the page asking to set up two-factor
-authentication: that takes a person, so it stops the run at once and nothing on it is clicked.
+app once the page has settled. Two pages are known, and found by their words:
+  - The page asking for an authenticator code. The code comes from the entity's stored TOTP
+    key, and is sent once, like the password. "Remember my device" is left unchecked.
+  - The page asking to set up two-factor authentication. That takes a person, so it stops the
+    run at once and nothing on it is clicked. So does the code page with no key stored.
 
 The page loads reCAPTCHA all the time, with a badge, so only a visible challenge or the sign-in
 server's refusal counts as a person-check. It's never worked around: a run stops, or with
@@ -30,6 +33,7 @@ from playwright.sync_api import Page
 from automation_common.browser import click_until, find_first
 from automation_common.secrets import Credential
 from buildium_portal.config import Site
+from buildium_portal.totp import TotpKeyError, fresh_code
 
 log = logging.getLogger(__name__)
 
@@ -74,6 +78,26 @@ MFA_SETUP = [
     "button:text-is('Set up now')",
     "a:text-is('Set up now')",
 ]
+# The page asking for an authenticator app's code, after the password
+CODE_PAGE = [
+    ":text-is(\"Let's verify your identity\")",
+    ":text-is(\"Let’s verify your identity\")",
+    ":text-is('Check your authentication app for a code to sign in.')",
+]
+CODE_FIELD = [
+    "input[autocomplete='one-time-code']",
+    "input[name*='code' i]",
+    "input[id*='code' i]",
+    "input[inputmode='numeric']",
+    "input[type='tel']",
+    "input[type='text']",
+    "input:not([type])",
+]
+VERIFY_BUTTON = [
+    "button:text-is('Verify')",
+    "button:has(:text-is('Verify'))",
+    "input[type='submit'][value='Verify']",
+]
 POLL_MS = 100
 
 
@@ -96,6 +120,7 @@ class SignOutError(Exception):
 class Step(StrEnum):
     SIGNED_IN = "signed in"
     LOGIN = "login"
+    CODE = "code"
     OTHER = "other"
 
 
@@ -114,6 +139,7 @@ class Timeouts:
 
 Observer = Callable[[str], None]
 OnMfa = Callable[[], None]
+GetTotpKey = Callable[[], str | None]
 OnPersonNeeded = Callable[[], None]
 
 
@@ -253,7 +279,7 @@ def _required(page: Page, candidates: list[str], what: str, t: Timeouts):
 
 
 def _wait_after_submit(page: Page, site: Site, t: Timeouts) -> Step:
-    """Return SIGNED_IN or OTHER (MFA), or raise if the form never goes away.
+    """Return SIGNED_IN, CODE, or OTHER (MFA), or raise if the form never goes away.
 
     The form also vanishes for a moment on the way into the app, so it must stay gone for
     a while before this counts as MFA, or every normal sign-in would send a notification.
@@ -277,6 +303,8 @@ def _wait_after_submit(page: Page, site: Site, t: Timeouts) -> Step:
                 raise LoginError("the site did not accept the email and password")
         else:
             _check_mfa_setup(page)  # at once, without waiting for the page to settle
+            if find_first([page], CODE_PAGE, 0)[0] is not None:
+                return Step.CODE
             form_gone_since = form_gone_since or now
             if now - form_gone_since >= t.mfa_settle_s:
                 return Step.OTHER
@@ -296,6 +324,30 @@ def _wait_for_mfa(page: Page, site: Site, t: Timeouts, on_mfa: OnMfa) -> None:
         page.wait_for_timeout(POLL_MS)
 
 
+def _enter_code(page: Page, site: Site, t: Timeouts, get_totp_key: GetTotpKey | None) -> None:
+    """Type the authenticator code and click Verify, once. Raises unless the app loads."""
+    key = get_totp_key() if get_totp_key else None
+    if not key:
+        raise MfaSetupError("the site asks for an authenticator code, but no TOTP key is stored")
+    field = _required(page, CODE_FIELD, "code field", t)
+    button = _required(page, VERIFY_BUTTON, "Verify button", t)
+    try:
+        code = fresh_code(key)  # may wait up to 30 seconds for a code with time left
+    except TotpKeyError as e:
+        raise MfaSetupError(str(e)) from None
+    field.fill(code)
+    log.info("sign-in: sending the authenticator code")
+    button.click()
+    deadline = time.monotonic() + t.after_submit / 1000
+    while not _in_app(page, site):
+        _check_bot_wall(page)
+        if time.monotonic() > deadline:
+            if find_first([page], CODE_PAGE, 0)[0] is not None:
+                raise LoginError("the site did not accept the authenticator code")
+            raise LoginError(f"the app didn't load after the authenticator code on {_path(page)}")
+        page.wait_for_timeout(POLL_MS)
+
+
 def _wait_for_person(page: Page, site: Site, t: Timeouts, why: BotCheckError,
                      on_person_needed: OnPersonNeeded) -> None:
     """Wait for someone at the screen to sign in by hand. Nothing is typed or clicked here."""
@@ -312,13 +364,15 @@ def _wait_for_person(page: Page, site: Site, t: Timeouts, why: BotCheckError,
 
 def sign_in(page: Page, site: Site, credential: Credential, timeouts: Timeouts | None = None,
             on_mfa: OnMfa | None = None, observer: Observer = _ignore,
-            wait_for_person: OnPersonNeeded | None = None) -> None:
+            wait_for_person: OnPersonNeeded | None = None,
+            get_totp_key: GetTotpKey | None = None) -> None:
     """Sign out anyone still there, then sign this credential in, or raise.
 
-    The email and password are sent at most once, so a wrong password can't lock the
-    account by repeating. Never retried by this function or its callers. A bot check raises
-    BotCheckError, unless `wait_for_person` is given: then it's called, and the run waits for
-    someone at the screen to sign in by hand. That's for runs watched on screen, never a job.
+    The email and password, and an authenticator code made from `get_totp_key`'s key, are each
+    sent at most once, so a wrong one can't lock the account by repeating. Never retried by
+    this function or its callers. A bot check raises BotCheckError, unless `wait_for_person` is
+    given: then it's called, and the run waits for someone at the screen to sign in by hand.
+    That's for runs watched on screen, never a job.
     """
     t = timeouts or Timeouts()
     _to_a_clean_login_form(page, site, t)
@@ -335,7 +389,10 @@ def sign_in(page: Page, site: Site, credential: Credential, timeouts: Timeouts |
         _wait_for_person(page, site, t, e, wait_for_person)
         log.info("sign-in: signed in by hand")
         return
-    if step is not Step.SIGNED_IN:
+    if step is Step.CODE:
+        observer("mfa_code")  # before typing, so a saved copy holds no code
+        _enter_code(page, site, t, get_totp_key)
+    elif step is not Step.SIGNED_IN:
         observer("mfa")
         _check_mfa_setup(page)  # before the push, which asks for an emailed link
         _wait_for_mfa(page, site, t, on_mfa or (lambda: None))

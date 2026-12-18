@@ -23,7 +23,7 @@ from playwright.sync_api import sync_playwright
 from automation_common.secrets import Credential
 from automation_common.sheets import SheetError
 from buildium_portal import capture as capture_module
-from buildium_portal import gl_fetch, gl_main, session, statements_fetch
+from buildium_portal import gl_fetch, gl_main, session, statements_fetch, totp
 from buildium_portal import login as login_module
 from buildium_portal.config import Site
 from buildium_portal.gl_fetch import date_forms, export_method, open_report, report_url
@@ -41,6 +41,7 @@ from buildium_portal.login import (
 )
 from buildium_portal.main import main
 from buildium_portal.statements_fetch import fetch_statement
+from buildium_portal.totp import code_at
 
 HOST = "https://site.example.invalid"
 LOGIN = "/manager/public/authentication/login"
@@ -49,6 +50,25 @@ LEDGER = "/manager/app/ledger"
 GL_REPORT = "/manager/app/reports/Financials/GeneralLedger"
 MFA ="/manager/public/authentication/verify"
 MFA_SETUP = "/manager/public/authentication/two-factor-setup"
+CODE = "/manager/public/authentication/two-factor"
+# Like the site's page asking for an authenticator code: the same words, made-up markup
+CODE_PAGE = """<div class="card"><div class="card__header">Two-factor authentication</div>
+<h2>Let's verify your identity</h2>
+<p>Check your authentication app for a code to sign in.</p>
+<label for="code">Enter code</label><input id="code" type="text" autocomplete="one-time-code">
+<a href="#">Having trouble?</a>
+<label><input id="remember" type="checkbox"> Remember my device</label>
+<button class="btn" onclick="send()">Verify</button></div>
+<script>
+  async function send() {
+    const body = JSON.stringify({code: document.getElementById('code').value,
+                                 remember: document.getElementById('remember').checked});
+    const reply = await (await fetch('/api/code', {method: 'POST', body})).json();
+    if (reply.go) location = reply.go;
+  }
+</script>"""
+# Made-up authenticator keys, base32 like a site shows them
+TOTP_KEYS = {"one@example.invalid": "JBSWY3DPEHPK3PXP", "two@example.invalid": "KRSXG5CTMVRXEZLU"}
 # Like the site's page asking to set up two-factor authentication: the same words, made-up markup
 MFA_SETUP_PAGE = """<div class="card">
 <div class="card__header">Set up two-factor authentication</div>
@@ -265,12 +285,16 @@ class FakeSite:
 
     def __init__(self, signed_in_as=None, mfa=False, reject=False,
                  challenge=False, sign_out_works=True, pdf_for=None, pad_dates=False,
-                 sign_out_cover="", auth_server=False, refuse_with=None, mfa_setup=False):
+                 sign_out_cover="", auth_server=False, refuse_with=None, mfa_setup=False,
+                 totp=False):
         self.user = signed_in_as
         self.refuse_with = refuse_with  # the sign-in server's error box text
         self.auth_server = auth_server
         self.mfa = mfa  # True, or the set of users who get asked
         self.mfa_setup = mfa_setup  # True, or the set of users asked to set up two-factor
+        self.totp = totp  # True, or the set of users asked for an authenticator code
+        self.pending = None  # past the password, waiting for the code
+        self.codes = []  # each code sent, and whether "Remember my device" was checked
         self.reject = reject
         self.challenge = challenge
         self.sign_out_works = sign_out_works
@@ -349,6 +373,10 @@ class FakeSite:
             return self._html(route, "<h1>Check your email for a link</h1>")
         if path == MFA_SETUP:
             return self._html(route, MFA_SETUP_PAGE)
+        if path == CODE:
+            return self._html(route, CODE_PAGE)
+        if path == "/api/code":
+            return self._api_code(route, json.loads(request.post_data))
         if path.startswith("/manager/app"):
             if self.user is None:
                 return self._go(route, APP_LOGIN if self.auth_server else LOGIN)
@@ -368,12 +396,32 @@ class FakeSite:
         go = MFA if self._wants_mfa(email) else home
         if self.mfa_setup is True or (self.mfa_setup and email in self.mfa_setup):
             go = MFA_SETUP
+        if self.totp is True or (self.totp and email in self.totp):
+            self.user, self.pending, go = None, email, CODE
+        return route.fulfill(status=200, content_type="application/json",
+                             body=json.dumps({"go": go}))
+
+    def _api_code(self, route, fields):
+        """Like an authenticator check: this step's code or the last one, as sites allow."""
+        self.codes.append(fields)
+        step = int(time.time() // 30)
+        key = TOTP_KEYS[self.pending]
+        go = None
+        if fields["code"] in (code_at(key, step), code_at(key, step - 1)):
+            self.user, self.pending = self.pending, None
+            go = f"{HOST}{APP_RETURN}" if self.auth_server else HOME
         return route.fulfill(status=200, content_type="application/json",
                              body=json.dumps({"go": go}))
 
     def use(self, server, pdfs):
         self.server = server
         server.files = pdfs
+
+
+@pytest.fixture(autouse=True)
+def no_codes_used(monkeypatch):
+    # Each test signs in afresh, so a code another test sent mustn't make it wait
+    monkeypatch.setattr(totp, "_used", {})
 
 
 @pytest.fixture(scope="session")
@@ -597,6 +645,34 @@ def test_the_mfa_setup_page_stops_at_once_without_a_push_or_a_click(open_site):
     assert len(site.logins) == 1
 
 
+def test_an_authenticator_code_is_sent_once_and_signs_in(open_site):
+    site = FakeSite(totp=True)
+    page = open_site(site)
+    calls = []
+    sign_in(page, SITE, CRED, FAST, on_mfa=lambda: calls.append("notified"),
+            get_totp_key=lambda: TOTP_KEYS[CRED.username])
+    assert urlsplit(page.url).path == HOME
+    assert len(site.codes) == 1
+    assert site.codes[0]["remember"] is False
+    assert calls == []  # no push: nobody needs to do anything
+
+
+def test_a_wrong_authenticator_code_fails_without_sending_another(open_site):
+    site = FakeSite(totp=True)
+    with pytest.raises(LoginError, match="did not accept the authenticator code"):
+        sign_in(open_site(site), SITE, CRED, REJECTED, get_totp_key=lambda: "MFRGGZDFMZTWQ2LK")
+    assert len(site.codes) == 1
+
+
+@pytest.mark.parametrize(("key", "why"), [(None, "no TOTP key is stored"),
+                                          ("not base32!", "isn't base32")])
+def test_the_code_page_without_a_usable_key_stops_without_sending_one(open_site, key, why):
+    site = FakeSite(totp=True)
+    with pytest.raises(MfaSetupError, match=why):
+        sign_in(open_site(site), SITE, CRED, FAST, get_totp_key=lambda: key)
+    assert site.codes == []
+
+
 def test_a_normal_sign_in_never_notifies(open_site):
     calls = []
     sign_in(open_site(FakeSite()), SITE, CRED, FAST, on_mfa=lambda: calls.append("notified"))
@@ -721,9 +797,14 @@ def whole_run(needs_edge, pdf_server, tmp_path, monkeypatch, pdf_of):
         return command(list(args), notifier=lambda note, masker: notes.append(note) or True,
                        today=TODAY)
 
+    stored = {"buildium/entity1": "one@example.invalid", "buildium/entity2": "two@example.invalid"}
+    # Each entity's authenticator key; a test can take one out
+    keys = {f"{name}/totp": TOTP_KEYS[email] for name, email in stored.items()}
+
     def credentials(name, user):
-        email = {"buildium/entity1": "one@example.invalid",
-                 "buildium/entity2": "two@example.invalid"}.get(name)
+        if name in keys:
+            return SimpleNamespace(username="", password=keys[name])
+        email = stored.get(name)
         return SimpleNamespace(username=email, password=f"password-{email}") if email else None
 
     monkeypatch.setenv("AUTOMATION_DATA_ROOT", str(tmp_path))
@@ -731,7 +812,7 @@ def whole_run(needs_edge, pdf_server, tmp_path, monkeypatch, pdf_of):
     data = tmp_path / "buildium"
     data.mkdir()
     (data / "config.toml").write_text(CONFIG, encoding="utf-8")
-    return SimpleNamespace(start=start, data=data, notes=notes)
+    return SimpleNamespace(start=start, data=data, notes=notes, keys=keys)
 
 
 def _run_dir(data):
@@ -821,6 +902,26 @@ def test_an_mfa_failure_doesnt_stop_the_next_entity(whole_run):
     assert whole_run.start(site, timeouts=NO_MFA) == 1
     assert _saved(whole_run.data) == [TWO_FILE]
     assert "not processed: sign-in failed" in _report(whole_run.data)
+
+
+def test_a_run_with_authenticator_codes_saves_each_statement(whole_run):
+    site = FakeSite(totp=True)
+    assert whole_run.start(site) == 0
+    assert _saved(whole_run.data) == [ONE_FILE, TWO_FILE]
+    assert len(site.codes) == 2
+    assert whole_run.notes == [{"title": "buildium-statements", "message": "PASS"}]
+    for key in TOTP_KEYS.values():
+        assert key not in _written(whole_run.data)
+
+
+def test_a_missing_authenticator_key_stops_the_run_and_says_so(whole_run):
+    site = FakeSite(totp=True)
+    whole_run.keys.clear()
+    assert whole_run.start(site) == 1
+    assert site.codes == []
+    assert len(site.logins) == 1
+    assert whole_run.notes[-1]["message"] == "FAIL: MFA setup needed"
+    assert "no TOTP key is stored" in _report(whole_run.data)
 
 
 def test_the_mfa_setup_page_stops_the_run_and_says_so(whole_run):

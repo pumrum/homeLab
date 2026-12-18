@@ -5,6 +5,10 @@ Versions follow [Semantic Versioning](https://semver.org/). The robot runs
 
 ## Unreleased
 
+- Sign in through the site's authenticator-code page. The code is made from each entity's key in
+  Credential Manager as `buildium/<key>/totp`, typed once, and never retried, so the run stays
+  unattended. With no key stored, the run stops with `FAIL: MFA setup needed`. This covers every
+  command in this package.
 - When the site asks to set up two-factor authentication after the password, the run now stops
   at once without clicking anything or sending the MFA push, and the final notification says
   `FAIL: MFA setup needed`. `[notifications.mfa_setup_needed]` changes its words. This covers
