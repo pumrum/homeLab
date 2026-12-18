@@ -52,21 +52,28 @@ GL_REPORT = "/manager/app/reports/Financials/GeneralLedger"
 MFA ="/manager/public/authentication/verify"
 MFA_SETUP = "/manager/public/authentication/two-factor-setup"
 CODE = "/manager/public/authentication/two-factor"
-# Like the site's page asking for an authenticator code: the same words, made-up markup
-CODE_PAGE = """<div class="card"><div class="card__header">Two-factor authentication</div>
-<h2>Let's verify your identity</h2>
-<p>Check your authentication app for a code to sign in.</p>
-<label for="code">Enter code</label><input id="code" type="text" autocomplete="one-time-code">
+# Like the site's page asking for an authenticator code, cut down from a dump of the real one.
+# Verify is a link, and the checkbox sits in its label
+REMEMBER_BOX = ('<label><input id="rememberMyDeviceCheckbox" type="checkbox" '
+                'class="js-hidden-input-validation form-element__checkbox">'
+                '<span class="form-element__checkbox-label">Remember my device</span></label>')
+CODE_PAGE = f"""<div class="modal__dialog-container">
+<h2 class="modal__title">Two-factor authentication</h2>
+<div class="verify-two-factor-authentication__body-title">Let's verify your identity</div>
+<div>Check your authentication app for a code to sign in.</div>
+<div class="text-bold">Enter code</div>
+<input id="verificationCodeInput" class="form-element__input" autocomplete="one-time-code">
 <a href="#">Having trouble?</a>
-<label><input id="remember" type="checkbox"> Remember my device</label>
-<button class="btn" onclick="send()">Verify</button></div>
+{REMEMBER_BOX}
+<a class="btn btn--primary form-actions__button" onclick="send()">Verify</a></div>
 <script>
-  async function send() {
-    const body = JSON.stringify({code: document.getElementById('code').value,
-                                 remember: document.getElementById('remember').checked});
-    const reply = await (await fetch('/api/code', {method: 'POST', body})).json();
+  async function send() {{
+    const box = document.getElementById('rememberMyDeviceCheckbox');
+    const body = JSON.stringify({{code: document.getElementById('verificationCodeInput').value,
+                                 remember: box ? box.checked : null}});
+    const reply = await (await fetch('/api/code', {{method: 'POST', body}})).json();
     if (reply.go) location = reply.go;
-  }
+  }}
 </script>"""
 # Made-up authenticator keys, base32 like a site shows them
 TOTP_KEYS = {"one@example.invalid": "JBSWY3DPEHPK3PXP", "two@example.invalid": "KRSXG5CTMVRXEZLU"}
@@ -659,23 +666,20 @@ def test_an_authenticator_code_is_sent_once_and_signs_in(open_site):
 
 
 @pytest.mark.parametrize("box", [
-    '<label><input id="remember" type="checkbox" checked> Remember my device</label>',
+    REMEMBER_BOX.replace('type="checkbox"', 'type="checkbox" checked'),
     # A styled checkbox: the input is hidden, and its label is what shows
-    '<input id="remember" type="checkbox" style="display:none">'
-    '<label for="remember">Remember my device</label>',
+    REMEMBER_BOX.replace('type="checkbox"', 'type="checkbox" style="display:none"'),
+    REMEMBER_BOX.replace('type="checkbox"', 'type="checkbox" checked style="display:none"'),
 ])
 def test_remember_my_device_ends_up_checked(open_site, box, monkeypatch):
-    monkeypatch.setattr(sys.modules[__name__], "CODE_PAGE", CODE_PAGE.replace(
-        '<label><input id="remember" type="checkbox"> Remember my device</label>', box))
+    monkeypatch.setattr(sys.modules[__name__], "CODE_PAGE", CODE_PAGE.replace(REMEMBER_BOX, box))
     site = FakeSite(totp=True)
     sign_in(open_site(site), SITE, CRED, FAST, get_totp_key=lambda: TOTP_KEYS[CRED.username])
     assert site.codes[0]["remember"] is True
 
 
 def test_a_code_page_with_no_remember_box_still_signs_in(open_site, monkeypatch):
-    monkeypatch.setattr(sys.modules[__name__], "CODE_PAGE", CODE_PAGE.replace(
-        '<label><input id="remember" type="checkbox"> Remember my device</label>',
-        '<input id="remember" type="hidden">'))
+    monkeypatch.setattr(sys.modules[__name__], "CODE_PAGE", CODE_PAGE.replace(REMEMBER_BOX, ""))
     site = FakeSite(totp=True)
     page = open_site(site)
     sign_in(page, SITE, CRED, FAST, get_totp_key=lambda: TOTP_KEYS[CRED.username])

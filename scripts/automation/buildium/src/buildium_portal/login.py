@@ -86,6 +86,7 @@ CODE_PAGE = [
     ":text-is('Check your authentication app for a code to sign in.')",
 ]
 CODE_FIELD = [
+    "input#verificationCodeInput",
     "input[autocomplete='one-time-code']",
     "input[name*='code' i]",
     "input[id*='code' i]",
@@ -94,16 +95,20 @@ CODE_FIELD = [
     "input[type='text']",
     "input:not([type])",
 ]
-# A checkbox is checked, which never unchecks it. Its label is clicked only when no checkbox
-# shows, as a styled one may hide it
-REMEMBER_DEVICE = [
-    "label:has-text('Remember my device') input[type='checkbox']",
-    "input[type='checkbox'][id*='remember' i]",
-    "input[type='checkbox'][name*='remember' i]",
-    "label:text-is('Remember my device')",
-    ":text-is('Remember my device')",
+# "Remember my device": the checkbox, found even if hidden under a styled box, and its label,
+# which is clicked when the checkbox itself doesn't show
+REMEMBER_BOX = [
+    "input#rememberMyDeviceCheckbox",
+    "label:has-text('Remember my device') input",
 ]
+REMEMBER_LABEL = [
+    "label:has(input#rememberMyDeviceCheckbox)",
+    "label:has-text('Remember my device')",
+]
+# On the real page Verify is a link styled as a button
 VERIFY_BUTTON = [
+    "a.form-actions__button:text-is('Verify')",
+    "a.btn:text-is('Verify')",
     "button:text-is('Verify')",
     "button:has(:text-is('Verify'))",
     "input[type='submit'][value='Verify']",
@@ -335,20 +340,34 @@ def _wait_for_mfa(page: Page, site: Site, t: Timeouts, on_mfa: OnMfa) -> None:
 
 
 def _remember_device(page: Page) -> None:
-    """Check "Remember my device". Best effort: without it the sign-in still works."""
-    found, selector = find_first([page], REMEMBER_DEVICE, 0)
+    """Check "Remember my device", and confirm it's checked. Best effort: without it the
+    sign-in still works.
+
+    The checkbox is read whether or not it shows. If it shows, it's checked, which never
+    unchecks it. If a styled box hides it, its label is clicked, only when it's unchecked.
+    """
     try:
-        if found is None:
-            raise LookupError("not found")
-        if "checkbox" in (selector or ""):
-            found.check()
-        else:
-            found.click()
+        box = next((page.locator(s).first for s in REMEMBER_BOX
+                    if page.locator(s).count()), None)
+        if box is None:
+            raise LookupError("no checkbox")
+        how = "already checked"
+        if not box.is_checked():
+            if box.is_visible():
+                box.check()
+                how = "the checkbox"
+            else:
+                label, how = find_first([page], REMEMBER_LABEL, 0)
+                if label is None:
+                    raise LookupError("no label")
+                label.click()
+        if not box.is_checked():
+            raise LookupError("still unchecked")
     except (LookupError, PwError) as e:
-        log.warning("sign-in: couldn't check Remember my device (%s); going on without it",
-                    type(e).__name__)
+        log.warning("sign-in: couldn't check Remember my device (%s: %s); going on without it",
+                    type(e).__name__, e if isinstance(e, LookupError) else "")
         return
-    log.info("sign-in: checked Remember my device (%s)", selector)
+    log.info("sign-in: checked Remember my device (%s)", how)
 
 
 def _enter_code(page: Page, site: Site, t: Timeouts, get_totp_key: GetTotpKey | None) -> None:
