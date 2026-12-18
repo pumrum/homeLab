@@ -670,6 +670,13 @@ def test_an_authenticator_code_is_sent_once_and_signs_in(open_site):
     # A styled checkbox: the input is hidden, and its label is what shows
     REMEMBER_BOX.replace('type="checkbox"', 'type="checkbox" style="display:none"'),
     REMEMBER_BOX.replace('type="checkbox"', 'type="checkbox" checked style="display:none"'),
+    # Like the real site: the checkbox counts as showing, but a styled box covers it, so
+    # clicking the checkbox itself waits until it times out
+    REMEMBER_BOX.replace('<label>', '<label style="position:relative">')
+    .replace('type="checkbox"', 'type="checkbox" style="opacity:0;position:absolute;left:0"')
+    .replace('<span class=', '<span style="position:absolute;left:0;width:20px;height:20px;'
+             'background:#fff;border:1px solid #333"></span>'
+             '<span style="padding-left:28px" class='),
 ])
 def test_remember_my_device_ends_up_checked(open_site, box, monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "CODE_PAGE", CODE_PAGE.replace(REMEMBER_BOX, box))

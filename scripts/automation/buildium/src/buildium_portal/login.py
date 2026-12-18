@@ -339,12 +339,14 @@ def _wait_for_mfa(page: Page, site: Site, t: Timeouts, on_mfa: OnMfa) -> None:
         page.wait_for_timeout(POLL_MS)
 
 
-def _remember_device(page: Page) -> None:
+def _remember_device(page: Page, t: Timeouts) -> None:
     """Check "Remember my device", and confirm it's checked. Best effort: without it the
     sign-in still works.
 
-    The checkbox is read whether or not it shows. If it shows, it's checked, which never
-    unchecks it. If a styled box hides it, its label is clicked, only when it's unchecked.
+    The checkbox is read whether or not it shows, and only an unchecked one is clicked. The
+    click goes to its label, as a person's would: on the real site a styled box covers the
+    checkbox, so clicking the checkbox itself waits until it times out. Each click gets
+    `t.menu`, so a page where it can't work costs seconds, not the browser's whole wait.
     """
     try:
         box = next((page.locator(s).first for s in REMEMBER_BOX
@@ -353,14 +355,14 @@ def _remember_device(page: Page) -> None:
             raise LookupError("no checkbox")
         how = "already checked"
         if not box.is_checked():
-            if box.is_visible():
-                box.check()
+            label, how = find_first([page], REMEMBER_LABEL, 0)
+            if label is not None:
+                label.click(timeout=t.menu)
+            elif box.is_visible():
+                box.check(timeout=t.menu)
                 how = "the checkbox"
             else:
-                label, how = find_first([page], REMEMBER_LABEL, 0)
-                if label is None:
-                    raise LookupError("no label")
-                label.click()
+                raise LookupError("no label, and the checkbox doesn't show")
         if not box.is_checked():
             raise LookupError("still unchecked")
     except (LookupError, PwError) as e:
@@ -377,11 +379,11 @@ def _enter_code(page: Page, site: Site, t: Timeouts, get_totp_key: GetTotpKey | 
         raise MfaSetupError("the site asks for an authenticator code, but no TOTP key is stored")
     field = _required(page, CODE_FIELD, "code field", t)
     button = _required(page, VERIFY_BUTTON, "Verify button", t)
+    _remember_device(page, t)  # first, so its clicks don't age the code
     try:
         code = fresh_code(key)  # may wait up to 30 seconds for a code with time left
     except TotpKeyError as e:
         raise MfaSetupError(str(e)) from None
-    _remember_device(page)
     field.fill(code)
     log.info("sign-in: sending the authenticator code")
     button.click()
