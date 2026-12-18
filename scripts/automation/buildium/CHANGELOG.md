@@ -5,6 +5,9 @@ Versions follow [Semantic Versioning](https://semver.org/). The robot runs
 
 ## Unreleased
 
+- After an entity signs out, the next one signs in on the sign-in form the site landed on,
+  instead of loading the sign-in address again, which made sign-ins fail. A page without a
+  usable form still loads the address. This covers every command in this package.
 - Sign in through the site's authenticator-code page. The code is made from each entity's key in
   Credential Manager as `buildium/<key>/totp`, typed once, and never retried, so the run stays
   unattended. It checks `Remember my device`. With no key stored, the run stops with

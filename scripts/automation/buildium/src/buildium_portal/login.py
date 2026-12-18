@@ -4,6 +4,12 @@ All entities share one browser profile, so the site's memory of the device carri
 but only one can be signed in at a time. A run may also find a session left by a run that
 was stopped. So signing in always starts by signing out whoever is there.
 
+After a sign-out the site lands on its sign-in form, and the next entity signs in right there:
+loading the sign-in address again between entities made sign-ins fail. Only a page that shows
+the whole form, with no error or bot check, is used. Anything else, such as a new tab, loads the
+sign-in address. The form fetches a fresh reCAPTCHA token when it's submitted, so a page that
+has been open a while is fine.
+
 The sign-in form can be on a separate sign-in server. On the way there, and back after signing
 in, the browser passes through app addresses with nobody signed in, so the app counts only once
 its Account menu shows, never from the address alone.
@@ -258,7 +264,31 @@ def _open_login_form(page: Page, site: Site, t: Timeouts) -> Step:
         page.wait_for_timeout(POLL_MS)
 
 
+def _usable_login_form(page: Page, site: Site, t: Timeouts) -> bool:
+    """The page already shows a sign-in form to use as is, like the one a sign-out leaves.
+
+    Waits up to `field` for the form, as the sign-out may still be passing through app
+    addresses on its way there. A page that shows the app instead is no use.
+    """
+    if urlsplit(page.url).scheme not in ("http", "https"):
+        return False  # a new tab: nothing has loaded yet
+    deadline = time.monotonic() + t.field / 1000
+    try:
+        while find_first([page], EMAIL_FIELD, 0)[0] is None:
+            if _in_app(page, site) or time.monotonic() > deadline:
+                return False
+            page.wait_for_timeout(POLL_MS)
+        return (find_first([page], PASSWORD_FIELD, 0)[0] is not None
+                and find_first([page], SIGN_IN_BUTTON, 0)[0] is not None
+                and find_first([page], FORM_ERROR + BOT_CHECK, 0)[0] is None)
+    except PwError:
+        return False
+
+
 def _to_a_clean_login_form(page: Page, site: Site, t: Timeouts) -> None:
+    if _usable_login_form(page, site, t):
+        log.info("sign-in: using the sign-in form already on %s", _path(page))
+        return
     if _open_login_form(page, site, t) is Step.LOGIN:
         return
     log.warning("sign-in: a session was still open, so signing it out first")

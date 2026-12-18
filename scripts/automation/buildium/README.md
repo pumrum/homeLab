@@ -207,6 +207,8 @@ folder. See `config.example.toml`.
 
 | Page | What happens |
 | --- | --- |
+| The sign-in form the last entity's sign-out left | Signs the next entity in right there. Loading the sign-in address again between entities made sign-ins fail. A form showing an error or a bot check isn't used |
+| Anything else, such as the run's first sign-in | Loads the sign-in address. After a sign-out that lands somewhere without the form, that's after waiting 15 seconds for it |
 | Already signed in, with the app's Account menu showing | Signs that session out first, because it may be another entity's |
 | Sign-in form | Fills in the email and password once from `buildium/<key>`, then clicks `Sign in` |
 | Asks for an authenticator code | Makes the code from the key in `buildium/<key>/totp`, types it once, and clicks `Verify`. Checks `Remember my device` first, so the site asks less often |
@@ -230,6 +232,8 @@ The page asking to set up two-factor authentication is matched only by its words
 screenshot, because it no longer shows once setup is done, so it couldn't be dumped. If its words
 change, it counts as an emailed-link MFA page instead: the run sends the push, waits, and ends with
 `FAIL: MFA needed` rather than `FAIL: MFA setup needed`.
+
+Signing the next entity in on the form the last sign-out left hasn't run on the real site yet.
 
 **So does an emailed MFA link.** The site emails a link. When the push arrives, open the email
 and the link, and the job's browser moves on by itself. If that's not done in time, the run ends
