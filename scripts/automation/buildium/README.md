@@ -181,6 +181,9 @@ A run on November 5, 2026 saves `2026-10\2026-10-31_<system>_Ledger_<abbreviatio
 | --- | --- |
 | The site asks for MFA | A push names the entity's abbreviation, then it waits 5 minutes. See below |
 | MFA isn't finished in time | That entity fails. The next one still runs. The final notification says `FAIL: MFA needed` |
+| The site asks to set up two-factor authentication | The run stops at once, with no push and nothing clicked. The final notification says `FAIL: MFA setup needed`. Set it up by hand and store the key (step 2 below), then run again |
+| The site asks for an authenticator code, with no key stored | The same: the run stops with `FAIL: MFA setup needed`, before sending a code |
+| The site doesn't accept the authenticator code | That entity fails after 30 seconds. Never retried, so it can't lock the account |
 | Rejected email or password | That entity fails after 30 seconds. Never retried, so it can't lock the account |
 | CAPTCHA challenge showing | That entity fails right away. Never worked around |
 | No credential for an entity | That entity fails. The next one still runs |
@@ -195,7 +198,7 @@ the reason in `report.txt` and `run.log`. A failure after sign-in also saves
 `buildium-statements`.
 
 These are the default words. `[notifications.<event>]` blocks in `config.toml` change them:
-`pass`, `fail`, and `mfa_failed` at the end of a run, and `mfa_needed` during it. Only
+`pass`, `fail`, `mfa_failed`, and `mfa_setup_needed` at the end of a run, and `mfa_needed` during it. Only
 `mfa_needed` can use `{abbreviation}` and `{key}`, so the rest never name an entity. An
 abbreviation goes to Home Assistant and your phone in that push, and stays masked in the run
 folder. See `config.example.toml`.
@@ -206,14 +209,31 @@ folder. See `config.example.toml`.
 | --- | --- |
 | Already signed in, with the app's Account menu showing | Signs that session out first, because it may be another entity's |
 | Sign-in form | Fills in the email and password once from `buildium/<key>`, then clicks `Sign in` |
+| Asks for an authenticator code | Makes the code from the key in `buildium/<key>/totp`, types it once, and clicks `Verify`. Checks `Remember my device` first, so the site asks less often |
+| Asks to set up two-factor authentication | Stops the run. See the table above |
 | The form stays gone with no app yet | Treated as MFA. Sends the push and waits up to 5 minutes |
 | The site's bot check refuses the sign-in or shows a challenge | Fails at once. With `buildium-gl --interactive`, waits up to 10 minutes for you to sign in by hand |
 | The app, with its Account menu showing | Signed in |
 | An app address with no Account menu yet | On the way to or from the sign-in server, so it keeps waiting |
 
-**MFA works in an unattended run.** The site emails a link. When the push arrives, open the email
+**Authenticator codes work in an unattended run.** The code is made from the entity's stored
+key, the same way a phone's authenticator app makes it, so nobody has to act. A code with under 5
+seconds left, or one this run already sent, waits for the next one, which takes at most 30
+seconds.
+
+On 2026-12-18 an attended `buildium-gl --dump` run on the real site found the code page, checked
+`Remember my device`, sent the code, and signed in. The field, the checkbox, and `Verify` are
+found by the page's own IDs and classes, taken from that run's dump. On that page `Verify` is a
+link, and a styled box covers the checkbox, so the run clicks the checkbox's label.
+
+The page asking to set up two-factor authentication is matched only by its words, from a
+screenshot, because it no longer shows once setup is done, so it couldn't be dumped. If its words
+change, it counts as an emailed-link MFA page instead: the run sends the push, waits, and ends with
+`FAIL: MFA needed` rather than `FAIL: MFA setup needed`.
+
+**So does an emailed MFA link.** The site emails a link. When the push arrives, open the email
 and the link, and the job's browser moves on by itself. If that's not done in time, the run ends
-with `FAIL: MFA needed`, so run the job again or sign in with `--capture` at the desktop (step 3
+with `FAIL: MFA needed`, so run the job again or sign in with `--capture` at the desktop (step 4
 below). The site currently remembers a device after one successful sign-in, so this should be
 rare.
 
@@ -266,7 +286,20 @@ Do these signed in as the Windows user that runs the job, in
 uv run python -c "import getpass, keyring; keyring.set_password('buildium/entity1', input('Email: '), getpass.getpass('Password: '))"
 ```
 
-**2. Create the config:**
+**2. Store each entity's authenticator key**, once the site has asked to set up two-factor
+authentication. When setting it up, choose to enter the key by hand instead of scanning the QR
+code, so the site shows it as text. Add the same key to your phone's authenticator app too, so you
+can still sign in by hand. Then run this once per entity, with its key in place of `entity1`. The
+prompt hides the key, and spaces in it don't matter:
+
+```powershell
+uv run python -c "import getpass, keyring; keyring.set_password('buildium/entity1/totp', 'totp', getpass.getpass('Authenticator key: '))"
+```
+
+Anyone who can sign in as this Windows user can read both the password and this key, so the two
+factors are only as separate as that account.
+
+**3. Create the config:**
 
 ```powershell
 New-Item -ItemType Directory C:\automation\buildium -Force | Out-Null
@@ -277,7 +310,7 @@ Copy-Item buildium\config.example.toml C:\automation\buildium\config.toml
 Add one `[[entities]]` block per entity. `statement_name` must match the name in the statement's
 header, though case and extra spaces don't matter.
 
-**3. Optional: sign in by hand.** A first run doesn't need this, because it asks for MFA with a
+**4. Optional: sign in by hand.** A first run doesn't need this, because it asks for MFA with a
 push. It's the fallback if a job's MFA doesn't go through. A sign-in in Edge from the Start menu
 doesn't count, because the job has its own profile:
 

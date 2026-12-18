@@ -43,6 +43,11 @@ def credential_name(entity: Entity) -> str:
     return f"{PROCESS}/{entity.key}"
 
 
+def totp_key_name(entity: Entity) -> str:
+    """The entry holding the authenticator key, as its password. Its user name isn't used."""
+    return f"{PROCESS}/{entity.key}/totp"
+
+
 @contextmanager
 def open_browser(data_dir: Path) -> Iterator[BrowserContext]:
     with sync_playwright() as pw:
@@ -76,6 +81,11 @@ def signed_in_page(run: Run, ctx: BrowserContext, site: Site, entity: Entity,
         # Only what's needed to act on it. Sending a notification never raises
         run.notify("mfa_needed", key=entity.key, abbreviation=entity.abbreviation)
 
+    def totp_key() -> str | None:
+        # Read only when the site asks for a code. Masked like the password
+        stored = get_cred(totp_key_name(entity), run.masker)
+        return stored.password if stored else None
+
     def person_needed() -> None:
         # The key is neutral, so it can be shown. The person must sign in as this entity
         log.warning("sign-in: sign in by hand as %s in the job's browser; the run continues "
@@ -84,7 +94,8 @@ def signed_in_page(run: Run, ctx: BrowserContext, site: Site, entity: Entity,
     page = first_page(ctx)
     try:
         sign_in(page, site, credential, on_mfa=on_mfa, observer=observer,
-                wait_for_person=person_needed if interactive else None)
+                wait_for_person=person_needed if interactive else None,
+                get_totp_key=totp_key)
     except Exception:
         save_page_evidence(page, run.run_dir, run.next_failure_prefix())
         raise

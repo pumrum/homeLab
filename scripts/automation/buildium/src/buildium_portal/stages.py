@@ -9,6 +9,7 @@ from playwright.sync_api import BrowserContext
 from automation_common.browser import first_page, save_page_evidence
 from automation_common.run import Run, Status, Summary, pass_fail
 from buildium_portal.config import Entity
+from buildium_portal.login import MfaSetupError
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +50,9 @@ def dump_observer(run: Run, ctx: BrowserContext, entity: Entity) -> Callable[[st
 
 def final_event(summary: Summary) -> str:
     """Pass or fail, naming MFA when that's what stopped the run, since it takes a person."""
+    if any(item.stage == "login" and item.status is Status.FAILED
+           and item.detail.startswith(f"{MfaSetupError.__name__}:") for item in summary.items):
+        return "mfa_setup_needed"
     if any(item.stage == "login" and item.status is Status.FAILED and "MFA" in item.detail
            for item in summary.items):
         return "mfa_failed"
