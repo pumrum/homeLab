@@ -11,7 +11,8 @@ its Account menu shows, never from the address alone.
 The MFA page's structure isn't known, so it's anything that isn't the sign-in form or the
 app once the page has settled. Two pages are known, and found by their words:
   - The page asking for an authenticator code. The code comes from the entity's stored TOTP
-    key, and is sent once, like the password. "Remember my device" is left unchecked.
+    key, and is sent once, like the password. "Remember my device" is checked, so the site
+    asks less often.
   - The page asking to set up two-factor authentication. That takes a person, so it stops the
     run at once and nothing on it is clicked. So does the code page with no key stored.
 
@@ -92,6 +93,15 @@ CODE_FIELD = [
     "input[type='tel']",
     "input[type='text']",
     "input:not([type])",
+]
+# A checkbox is checked, which never unchecks it. Its label is clicked only when no checkbox
+# shows, as a styled one may hide it
+REMEMBER_DEVICE = [
+    "label:has-text('Remember my device') input[type='checkbox']",
+    "input[type='checkbox'][id*='remember' i]",
+    "input[type='checkbox'][name*='remember' i]",
+    "label:text-is('Remember my device')",
+    ":text-is('Remember my device')",
 ]
 VERIFY_BUTTON = [
     "button:text-is('Verify')",
@@ -324,6 +334,23 @@ def _wait_for_mfa(page: Page, site: Site, t: Timeouts, on_mfa: OnMfa) -> None:
         page.wait_for_timeout(POLL_MS)
 
 
+def _remember_device(page: Page) -> None:
+    """Check "Remember my device". Best effort: without it the sign-in still works."""
+    found, selector = find_first([page], REMEMBER_DEVICE, 0)
+    try:
+        if found is None:
+            raise LookupError("not found")
+        if "checkbox" in (selector or ""):
+            found.check()
+        else:
+            found.click()
+    except (LookupError, PwError) as e:
+        log.warning("sign-in: couldn't check Remember my device (%s); going on without it",
+                    type(e).__name__)
+        return
+    log.info("sign-in: checked Remember my device (%s)", selector)
+
+
 def _enter_code(page: Page, site: Site, t: Timeouts, get_totp_key: GetTotpKey | None) -> None:
     """Type the authenticator code and click Verify, once. Raises unless the app loads."""
     key = get_totp_key() if get_totp_key else None
@@ -335,6 +362,7 @@ def _enter_code(page: Page, site: Site, t: Timeouts, get_totp_key: GetTotpKey | 
         code = fresh_code(key)  # may wait up to 30 seconds for a code with time left
     except TotpKeyError as e:
         raise MfaSetupError(str(e)) from None
+    _remember_device(page)
     field.fill(code)
     log.info("sign-in: sending the authenticator code")
     button.click()

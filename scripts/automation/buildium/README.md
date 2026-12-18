@@ -209,7 +209,7 @@ folder. See `config.example.toml`.
 | --- | --- |
 | Already signed in, with the app's Account menu showing | Signs that session out first, because it may be another entity's |
 | Sign-in form | Fills in the email and password once from `buildium/<key>`, then clicks `Sign in` |
-| Asks for an authenticator code | Makes the code from the key in `buildium/<key>/totp`, types it once, and clicks `Verify`. `Remember my device` stays unchecked |
+| Asks for an authenticator code | Makes the code from the key in `buildium/<key>/totp`, types it once, and clicks `Verify`. Checks `Remember my device` first, so the site asks less often |
 | Asks to set up two-factor authentication | Stops the run. See the table above |
 | The form stays gone with no app yet | Treated as MFA. Sends the push and waits up to 5 minutes |
 | The site's bot check refuses the sign-in or shows a challenge | Fails at once. With `buildium-gl --interactive`, waits up to 10 minutes for you to sign in by hand |

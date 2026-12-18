@@ -8,6 +8,7 @@ elsewhere. The classify tests run everywhere.
 import datetime as dt
 import http.server
 import json
+import sys
 import threading
 import time
 from dataclasses import replace
@@ -653,8 +654,32 @@ def test_an_authenticator_code_is_sent_once_and_signs_in(open_site):
             get_totp_key=lambda: TOTP_KEYS[CRED.username])
     assert urlsplit(page.url).path == HOME
     assert len(site.codes) == 1
-    assert site.codes[0]["remember"] is False
+    assert site.codes[0]["remember"] is True
     assert calls == []  # no push: nobody needs to do anything
+
+
+@pytest.mark.parametrize("box", [
+    '<label><input id="remember" type="checkbox" checked> Remember my device</label>',
+    # A styled checkbox: the input is hidden, and its label is what shows
+    '<input id="remember" type="checkbox" style="display:none">'
+    '<label for="remember">Remember my device</label>',
+])
+def test_remember_my_device_ends_up_checked(open_site, box, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "CODE_PAGE", CODE_PAGE.replace(
+        '<label><input id="remember" type="checkbox"> Remember my device</label>', box))
+    site = FakeSite(totp=True)
+    sign_in(open_site(site), SITE, CRED, FAST, get_totp_key=lambda: TOTP_KEYS[CRED.username])
+    assert site.codes[0]["remember"] is True
+
+
+def test_a_code_page_with_no_remember_box_still_signs_in(open_site, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "CODE_PAGE", CODE_PAGE.replace(
+        '<label><input id="remember" type="checkbox"> Remember my device</label>',
+        '<input id="remember" type="hidden">'))
+    site = FakeSite(totp=True)
+    page = open_site(site)
+    sign_in(page, SITE, CRED, FAST, get_totp_key=lambda: TOTP_KEYS[CRED.username])
+    assert urlsplit(page.url).path == HOME
 
 
 def test_a_wrong_authenticator_code_fails_without_sending_another(open_site):
