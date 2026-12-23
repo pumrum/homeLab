@@ -3,7 +3,7 @@
 Global rules for the whole repo. Work under `scripts/automation/` also follows
 [`scripts/automation/CLAUDE.md`](scripts/automation/CLAUDE.md).
 
-## Hard rules — never violate
+## Hard rules: never violate
 
 - **Never merge pull requests.** Do not run `gh pr merge`, `git merge` into main,
   or any equivalent. The human maintainer merges manually via the GitHub web UI.
@@ -24,6 +24,9 @@ Global rules for the whole repo. Work under `scripts/automation/` also follows
   unless explicitly told otherwise: "behavior", "labeled", "color",
   "organize", "canceled", "center", "license" (noun and verb).
 - Use the Oxford comma in lists of three or more: "code, tests, and docs".
+- Never use em dashes anywhere (code, comments, docs, commits, PRs, chat). Use a
+  comma, colon, parentheses, or a new sentence instead. Don't edit existing files
+  just to remove them unless asked.
 - Numbers use a period as the decimal separator (`49.275`, `18.90`) unless
   explicitly told otherwise. In data files, write no thousands separators and
   no currency symbols.
@@ -33,13 +36,20 @@ Global rules for the whole repo. Work under `scripts/automation/` also follows
 - When you have several questions, print the full list first, then ask them one
   at a time in a logical order, starting with the one that shapes the most
   decisions. Wait for each answer before asking the next.
+- The maintainer works on both Windows and macOS. Windows guidance applies only
+  when working on Windows, and macOS guidance only when working on macOS. Neither
+  is a reason to convert an existing script, command, or doc from one to the
+  other, or to add support for the other. Do that only when asked.
 - End every command block meant for pasting with a blank line inside the code
   fence, so every command runs and returns to a blank prompt. Never end one with
-  a comment line, which stays at the prompt. This relies on Windows Terminal's
-  `trimPaste` setting being off on the machine being pasted into. A command that
-  prompts for input must not take a stray blank line as its answer.
-- When a step has the maintainer edit a file, open it in Notepad++:
-  `& "C:\Program Files\Notepad++\notepad++.exe" <file>`.
+  a comment line, which stays at the prompt. This applies on both Windows and
+  macOS, and needs a terminal that doesn't trim pasted text (in Windows Terminal,
+  `trimPaste` set to off). A command that prompts for input must not take a stray
+  blank line as its answer.
+- When a step has the maintainer edit a file, give the command that opens it on
+  the machine where the step runs:
+  - On Windows: `& "C:\Program Files\Notepad++\notepad++.exe" <file>`
+  - On macOS: `open -a NotepadNext <file>`
 
 ## The repo is public
 
