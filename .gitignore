@@ -19,3 +19,7 @@ profiles/
 triage/
 trace.zip
 *.log
+
+# music_ripCheck.py output: converted audio and reports (the second name is from before 2.3)
+music_ripCheck-output/
+ripcheck-output/
