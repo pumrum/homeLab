@@ -1,6 +1,7 @@
 # Runs the tests for scripts/music_ripCheck.py when it or its tests change. No secrets
 # are used and nothing contacts a real database: the audio and responses are made up.
-# It runs on macOS because the script does, and encodes with macOS's own afconvert.
+# It runs on Linux because GitHub's Macs can be in short supply. Linux has no afconvert, so
+# the conversion test uses ffmpeg here; run the tests on a Mac to cover afconvert.
 name: music_ripCheck tests
 
 on:
@@ -22,10 +23,12 @@ permissions:
 jobs:
   tests:
     name: music_ripCheck tests
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+      - name: Install ffmpeg
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
       - name: Unit tests
         run: uv run scripts/music_ripCheck_test.py
