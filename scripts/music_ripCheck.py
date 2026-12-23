@@ -9,27 +9,42 @@
 # ]
 # ///
 """
-music_ripCheck.py: verify a folder of FLAC files ripped from one audio CD, then
-convert it to tagged Apple Lossless (.m4a) and prove the conversion is exact.
+music_ripCheck.py: verify that a folder holding one audio CD's rip is bit-perfect,
+then convert it to tagged Apple Lossless (.m4a) and prove the conversion is exact.
 
 Usage:
     uv run music_ripCheck.py ALBUM_DIR [-o OUT_ROOT] [--verify-only] [--release MBID]
+    (run with --help for every option)
+
+Input: one folder per CD, as FLAC, WAV, AIFF, or Apple Lossless files, one file per
+track or a single disc image with a cue sheet. Cue sheets, rip logs (XLD, EAC, and
+CUERipper), and SFV files are used as evidence when present. Lossy files are listed
+and ignored.
 
 What it does, in order (the source folder is only ever read, never changed):
-  1. Intake:   SHA-256 of every file received, list of extra files.
+  1. Intake:   SHA-256 of every file received; pick the best complete lossless set
+               and check any other lossless copies against it.
   2. Inspect:  44.1 kHz / 16-bit / stereo, whole CD sectors, FLAC's internal
-               MD5 matches the decoded audio, track order, existing tags.
-  3. Disc IDs: rebuild the disc layout from track lengths; compute the
-               AccurateRip, freedb, MusicBrainz, and CUETools (CTDB) IDs.
+               MD5 (for FLAC files) matches the decoded audio, track order,
+               existing tags.
+  3. Disc IDs: rebuild the disc layout from track lengths, plus any gap before
+               track 1 that a log or cue sheet records; compute the AccurateRip,
+               freedb, MusicBrainz, and CUETools (CTDB) IDs.
   4. Verify:   AccurateRip v1/v2 checksums for every track, with a read-offset
                scan (rips from other drives are often a few samples off), and
-               a second opinion from the CUETools database.
-  5. Decide:   continue only if every track matches.
-  6. Identify: MusicBrainz release (falls back to CTDB's copy of MusicBrainz).
-  7. Convert:  fresh ALAC files built from the decoded audio (so none of the
-               old tags carry over), new tags, cover art.
-  8. Recheck:  decode every .m4a and compare its audio MD5 with the FLAC's.
-  9. Report:   report.txt and report.json.
+               a second opinion from the CUETools database. A failed or weak
+               match is retried with known gaps before track 1. Checksums in
+               rip logs are compared with the audio as it is now.
+  5. Decide:   continue only if every track matches AccurateRip. If AccurateRip
+               has no result, a full CUETools match is accepted, or a clean
+               rip log with --trust-log. A rejection gets a detailed diagnosis.
+  6. Identify: MusicBrainz release, then CTDB's copy of its metadata, then the
+               cue sheet or the files' own tags (flagged for review).
+  7. Convert:  fresh Apple Lossless files built from the decoded audio (so none
+               of the old tags carry over), new tags, cover art.
+  8. Recheck:  decode every .m4a and compare its audio MD5 with the source's.
+  9. Report:   .txt and .json in OUT_ROOT/_reports, also copied into the
+               converted album's folder.
 
 Requirements: the dependency list in the block at the top of this file.
 `uv run music_ripCheck.py ...` reads it and installs them in a cached environment
@@ -69,8 +84,9 @@ try:  # python.org builds on macOS ship without CA certificates; certifi supplie
 except ImportError:
     SSL_CONTEXT = ssl.create_default_context()
 
-VERSION = "2.2"
-USER_AGENT = f"ripcheck/{VERSION} (personal CD collection tool)"
+TOOL = "music_ripCheck"
+VERSION = "2.3"
+USER_AGENT = f"{TOOL}/{VERSION} (personal CD collection tool)"
 SECTOR = 588                    # stereo samples per CD sector
 MASK = 0xFFFFFFFF
 AR_EDGE = (2352 * 5) // 4       # AccurateRip ignores this edge of first/last track
@@ -527,7 +543,7 @@ def intake(album_dir, report):
             src["sets"].append({"format": kind, "files": len(g), "status": "complete track set"})
     if not candidates:
         if not probes:
-            problems.append("No lossless audio found (FLAC, WAV, AIFF or Apple Lossless)." +
+            problems.append("No lossless audio found (FLAC, WAV, AIFF, or Apple Lossless)." +
                             (" Only lossy files are present." if lossy else ""))
             raise Rejected("no lossless audio")
         for r in reasons:
@@ -551,7 +567,7 @@ def intake(album_dir, report):
                 k = sum(1 for x in os.listdir(pth) if os.path.splitext(x.lower())[1] in AUDIO_KINDS)
                 if k:
                     problems.append(f'Subfolder "{e}" contains {k} audio files; it may hold the complete set. '
-                                    "Try running ripcheck on that folder.")
+                                    f"Try running {TOOL} on that folder.")
         raise Rejected("incomplete or unnumbered tracks")
 
     primary = candidates[0]
@@ -1648,7 +1664,7 @@ def convert(tracks, pcm, md, cover, ar_res, out_root, report):
             report["output"]["files"].append({"file": name, "audio_md5": md5, "matches_flac": ok})
             log(f"  {name}: round-trip {'ok' if ok else 'MISMATCH'}")
             if not ok:
-                report["problems"].append(f"{name}: decoded ALAC audio does not match the FLAC.")
+                report["problems"].append(f"{name}: decoded ALAC audio does not match the source.")
                 raise Rejected("ALAC round-trip mismatch (partial output left in %s)" % work)
     os.rename(work, final)
     return final
@@ -1674,8 +1690,8 @@ def write_reports(report, out_root, album_dir, final_folder):
     with open(base + ".txt", "w") as f:
         f.write(txt)
     if final_folder:
-        shutil.copy(base + ".json", os.path.join(final_folder, "ripcheck-report.json"))
-        shutil.copy(base + ".txt", os.path.join(final_folder, "ripcheck-report.txt"))
+        shutil.copy(base + ".json", os.path.join(final_folder, f"{TOOL}-report.json"))
+        shutil.copy(base + ".txt", os.path.join(final_folder, f"{TOOL}-report.txt"))
     return base + ".txt", txt
 
 
@@ -1723,7 +1739,7 @@ def colorize(txt):
 
 def render_text(r):
     L = []
-    L.append(f"ripcheck {VERSION}   {r['started']}")
+    L.append(f"{TOOL} {VERSION}   {r['started']}")
     L.append(f"Source: {r['source']}")
     L.append(f"RESULT: {r['result']}")
     for p in r["problems"]:
@@ -1868,9 +1884,10 @@ def render_text(r):
 # --------------------------------------------------------------------------
 
 def main():
-    ap = argparse.ArgumentParser(description="Verify a FLAC CD rip against AccurateRip, then convert to tagged ALAC.")
-    ap.add_argument("album_dir", help="folder holding the FLAC files of one CD")
-    ap.add_argument("-o", "--out", default="ripcheck-output", help="output root folder (default: ./ripcheck-output)")
+    ap = argparse.ArgumentParser(description="Verify a lossless CD rip against AccurateRip, then convert to tagged ALAC.")
+    ap.add_argument("album_dir", help="folder holding one CD's rip: FLAC, WAV, AIFF, or ALAC tracks, or a disc image with a cue sheet")
+    ap.add_argument("-o", "--out", default=f"{TOOL}-output",
+                    help=f"output root folder (default: ./{TOOL}-output)")
     ap.add_argument("--verify-only", action="store_true", help="check and report, but do not convert")
     ap.add_argument("--release", help="MusicBrainz release ID to use when several match")
     ap.add_argument("--country", default="US", help="preferred release country when several match (default US)")
@@ -1888,7 +1905,7 @@ def main():
     out_root = os.path.abspath(args.out)
     os.makedirs(out_root, exist_ok=True)
     net = Net(args.cache, args.offline)
-    report = {"tool": f"ripcheck {VERSION}", "started": dt.datetime.now().isoformat(timespec="seconds"),
+    report = {"tool": f"{TOOL} {VERSION}", "started": dt.datetime.now().isoformat(timespec="seconds"),
               "source": os.path.abspath(album_dir), "result": None,
               "problems": [], "review": [], "notes": []}
     final = None
