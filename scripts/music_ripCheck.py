@@ -13,13 +13,14 @@ music_ripCheck.py: verify that a folder holding one audio CD's rip is bit-perfec
 then convert it to tagged Apple Lossless (.m4a) and prove the conversion is exact.
 
 Usage:
-    uv run music_ripCheck.py ALBUM_DIR [-o OUT_ROOT] [--verify-only] [--release MBID]
-    (run with --help for every option)
+    uv run music_ripCheck.py [ALBUM_DIR] [-o OUT_ROOT] [--verify-only] [--release MBID]
+    (without ALBUM_DIR it asks for the folder; run with --help for every option)
 
 Input: one folder per CD, as FLAC, WAV, AIFF, or Apple Lossless files, one file per
 track or a single disc image with a cue sheet. Cue sheets, rip logs (XLD, EAC, and
 CUERipper), and SFV files are used as evidence when present. Lossy files are listed
-and ignored.
+and ignored. Track order comes from track number tags or from the numbers in the file
+names, which can have other text before them ("clean_01_title.flac").
 
 What it does, in order (the source folder is only ever read, never changed):
   1. Intake:   SHA-256 of every file received; pick the best complete lossless set
@@ -33,7 +34,8 @@ What it does, in order (the source folder is only ever read, never changed):
   4. Verify:   AccurateRip v1/v2 checksums for every track, with a read-offset
                scan (rips from other drives are often a few samples off), and
                a second opinion from the CUETools database. A failed or weak
-               match is retried with known gaps before track 1. Checksums in
+               match is retried with known gaps before track 1, and so is a
+               good one if the best CUETools match has a gap. Checksums in
                rip logs are compared with the audio as it is now.
   5. Decide:   continue only if every track matches AccurateRip. If AccurateRip
                has no result, a full CUETools match is accepted, or a clean
@@ -61,6 +63,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import ssl
 import subprocess
@@ -85,7 +88,7 @@ except ImportError:
     SSL_CONTEXT = ssl.create_default_context()
 
 TOOL = "music_ripCheck"
-VERSION = "2.3"
+VERSION = "2.4"
 USER_AGENT = f"{TOOL}/{VERSION} (personal CD collection tool)"
 SECTOR = 588                    # stereo samples per CD sector
 MASK = 0xFFFFFFFF
@@ -238,22 +241,68 @@ LOSSY_EXTS = (".mp3", ".ogg", ".opus", ".aac", ".wma", ".mpc", ".m4b", ".mp2")
 SOURCE_PREFERENCE = ["FLAC", "WAV", "AIFF", "ALAC"]   # closest to what a ripper writes first
 
 
+def embedded_numbers(names):
+    """Track numbers that come after other text in the file names, like "clean_01_title.flac",
+    "Artist - 01 - Title.flac", or "1-01 Title.flac". Compares the same number position (first,
+    second, ..., last) across all the files, so a number in a title or artist name is not mistaken
+    for the track number. Returns (numbers, complete, reason): complete means they are exactly
+    1 to n, and if not, numbers is the closest position, for the error message."""
+    n = len(names)
+    want = list(range(1, n + 1))
+    stems = [os.path.splitext(x)[0] for x in names]
+    found = [list(re.finditer(r"(?<![0-9])[0-9]{1,3}(?![0-9])", x)) for x in stems]
+    shared = min(len(f) for f in found)
+    if not shared:
+        return [int(f[0].group()) if f else None for f in found], False, None
+    for k in range(shared):
+        nums = [int(f[k].group()) for f in found]
+        if len({x[:f[k].start()] for x, f in zip(stems, found)}) > 1:
+            break
+        if sorted(nums) == want:
+            return nums, True, None  # the same text comes before every number: no doubt
+        if n > 1 and len(set(nums)) == n:
+            return nums, False, None  # clearly the track numbers, but some are missing
+    full, partial = [], []
+    for k in list(range(shared)) + [-j for j in range(1, shared + 1)]:
+        nums = [int(f[k].group()) for f in found]
+        if sorted(nums) != want:
+            partial.append(nums)
+        elif nums not in full:
+            full.append(nums)
+    if len(full) == 1:
+        return full[0], True, None
+    if full:
+        return full[0], False, "the file names contain more than one set of numbers that could be the track numbers"
+    return max(partial, key=lambda x: len(set(x))), False, None
+
+
 def try_order(names, tagsets):
-    """Track order from TRACKNUMBER tags and/or leading filename numbers (compared as
-    integers, so 2 comes before 10). Returns (order, note) or (None, reason)."""
+    """Track order from TRACKNUMBER tags and/or filename numbers (compared as integers, so 2
+    comes before 10). A number at the start of the name is preferred; if those don't work,
+    numbers after other text are tried. Returns (order, note) or (None, reason)."""
     n = len(names)
     want = list(range(1, n + 1))
     by_tag = [parse_tracknumber((t or {}).get("tracknumber")) for t in tagsets]
     by_name = [leading_number(x) for x in names]
     tag_ok = None not in by_tag and sorted(by_tag) == want
     name_ok = None not in by_name and sorted(by_name) == want
+    where, unclear = "", None
+    # Different numbers at the start of every name are the track numbers, even if some are missing.
+    if not name_ok and not tag_ok and (None in by_name or len(set(by_name)) < n):
+        numbers, name_ok, unclear = embedded_numbers(names)
+        if name_ok or None in by_name:
+            by_name = numbers
+        if name_ok:
+            where = " (after other text in the names)"
     if tag_ok and name_ok and by_tag != by_name:
         bad = [f"{x} (tag {a})" for x, a, b in zip(names, by_tag, by_name) if a != b]
         return None, "track number tags and file name numbers disagree: " + ", ".join(bad[:5])
     if tag_ok:
         key, note = by_tag, "Track order taken from track number tags" + (" (file names agree)." if name_ok else ".")
     elif name_ok:
-        key, note = by_name, "Track order taken from file name numbers."
+        key, note = by_name, f"Track order taken from file name numbers{where}."
+    elif unclear:
+        return None, f"could not put the {n} files in order as tracks 1-{n}: {unclear}"
     else:
         return None, (f"could not put the {n} files in order as tracks 1-{n} (file names: "
                       f"{describe_numbering(by_name)}; track number tags: {describe_numbering(by_tag)})")
@@ -1883,9 +1932,44 @@ def render_text(r):
 # Main
 # --------------------------------------------------------------------------
 
+def pasted_folder(text):
+    """The folder a pasted path means, or None. Accepts a plain path, one in quotes, and one with
+    backslashes before spaces (what dragging a folder into a macOS terminal gives)."""
+    text = text.strip()
+    tries = [text]
+    if len(text) > 1 and text[0] == text[-1] and text[0] in "\"'":
+        tries.append(text[1:-1])
+    try:
+        parts = shlex.split(text)
+        if len(parts) == 1:
+            tries.append(parts[0])
+    except ValueError:  # an apostrophe in a plain path, for example
+        pass
+    for t in tries:
+        t = os.path.expanduser(t)
+        if t and os.path.isdir(t):
+            return t
+    return None
+
+
+def ask_for_folder():
+    """Ask until a real folder is given. Blank lines are ignored, so a stray one pasted along
+    with the command is not taken as the answer."""
+    while True:
+        text = input("Album folder (paste the path, or press Ctrl-C to quit): ").strip()
+        if not text:
+            continue
+        folder = pasted_folder(text)
+        if folder:
+            return folder
+        log(f"  Not a folder: {text}")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Verify a lossless CD rip against AccurateRip, then convert to tagged ALAC.")
-    ap.add_argument("album_dir", help="folder holding one CD's rip: FLAC, WAV, AIFF, or ALAC tracks, or a disc image with a cue sheet")
+    ap.add_argument("album_dir", nargs="?",
+                    help="folder holding one CD's rip: FLAC, WAV, AIFF, or ALAC tracks, or a disc image with a "
+                         "cue sheet (asks for it if left out)")
     ap.add_argument("-o", "--out", default=f"{TOOL}-output",
                     help=f"output root folder (default: ./{TOOL}-output)")
     ap.add_argument("--verify-only", action="store_true", help="check and report, but do not convert")
@@ -1900,6 +1984,14 @@ def main():
     args = ap.parse_args()
 
     album_dir = args.album_dir
+    if album_dir is None:
+        if not sys.stdin.isatty():
+            ap.error("no album folder given")
+        try:
+            album_dir = ask_for_folder()
+        except (EOFError, KeyboardInterrupt):
+            log("")
+            return 130
     if not os.path.isdir(album_dir):
         ap.error(f"not a folder: {album_dir}")
     out_root = os.path.abspath(args.out)
@@ -1983,7 +2075,10 @@ def main():
                 lays = []
             our_lens = [len(p) // SECTOR for p in pcm]
             pregaps = sorted({l["offsets"][0] for l in lays if l["lens"] == our_lens and l["offsets"][0] > 0})
-        for pg in (pregaps[:2] if weak else []):
+        # Even a solid pass can be a less common pressing: if the CUETools entry this rip matches
+        # best has a gap, the popular pressing is probably under that layout, so try it too.
+        top_gap = ct["best"]["pregap"] if ct["status"] == "PASS" else 0
+        for pg in (pregaps[:2] if weak else [top_gap] if top_gap > 0 else []):
             alt_ids = disc_ids([len(p) for p in pcm], pregap=pg)
             alt = accuraterip(disc, alt_ids, net, args.max_offset, {})
             def score(r):
