@@ -40,7 +40,8 @@ What it does, in order (the source folder is only ever read, never changed):
   5. Decide:   continue only if every track matches AccurateRip. If AccurateRip
                has no result, a full CUETools match is accepted, or a clean
                rip log with --trust-log. A rejection gets a detailed diagnosis,
-               including signs of MP3 or of a volume change (normalization).
+               including signs of MP3, a volume change (normalization), or a
+               rip of a burned copy.
   6. Identify: MusicBrainz release, then CTDB's copy of its metadata, then the
                cue sheet or the files' own tags (flagged for review).
   7. Convert:  fresh Apple Lossless files built from the decoded audio (so none
@@ -99,6 +100,8 @@ AR_EDGE = (2352 * 5) // 4       # AccurateRip ignores this edge of first/last tr
 # samples before the end of the disc. Determined by matching real CTDB entries
 # on two discs. CTDB is a second opinion here; AccurateRip is the verdict.
 CTDB_STRIDE = 10 * SECTOR
+BURN_GAP = 2 * 75                # sectors of silence that CD burning software adds between tracks
+RARE = 10                       # below this many submissions, a disc layout may not be the normal CD
 DEFAULT_MAX_OFFSET = 3000       # samples; real drive offsets fall well inside this
 
 
@@ -1290,15 +1293,17 @@ def volume_change(arr):
     up leaves evenly spaced values unused. Misses changes that add dither and cuts of more
     than about 2 dB. Some genuine CDs were mastered this way, so this proves nothing alone."""
     counts = np.bincount(arr.view("<i2").astype(np.int32) + 32768, minlength=65536).astype(float)
+    value = np.arange(-32768, 32768)
+    quiet = np.abs(value) <= 25  # silence piles up here and would throw off the neighboring counts
+    counts[quiet] = np.median(counts[(np.abs(value) > 25) & (np.abs(value) <= 50)])
     window = np.hanning(67)[1:-1]
     window /= window.sum()
     usual = counts
     for _ in range(2):  # what each value's count would be if it were in line with its neighbors
         usual = np.convolve(np.pad(usual, 32, mode="reflect"), window, "valid")
-    value = np.arange(-32768, 32768)
     best, most = None, 0
     for sign in (1, -1):
-        usable = (value * sign > 25) & (usual >= 100)  # skip near silence and rarely used values
+        usable = (value * sign > 0) & ~quiet & (usual >= 100)  # skip rarely used values too
         unused = counts < 0.4 * usual
         # Turning down never leaves values unused, so if a fair share are, it was turned up.
         turned_down = np.count_nonzero(usable & unused) < 0.005 * np.count_nonzero(usable)
@@ -1316,6 +1321,21 @@ def volume_change(arr):
         step = gaps.sum() / steps.sum()
         best, most = float(step / (step + 1) if turned_down else step / (step - 1)), len(at)
     return best
+
+
+def burned_from(disc, layouts):
+    """The known pressing this rip looks like a burned copy of, else None: every track except
+    the last is exactly 2 seconds longer than on the CD, and ends in that much silence."""
+    ours = [L // SECTOR for L in disc.lengths]
+    if len(ours) < 3:
+        return None
+    # A few sectors of slack, because a drive's read offset can shift where the silence starts
+    if any(np.any(p[-(BURN_GAP - 5) * SECTOR:]) for p in disc.pcm[:-1]):
+        return None
+    found = [lay for lay in layouts if len(lay["lens"]) == len(ours)
+             and all(a - b == BURN_GAP for a, b in zip(ours[:-1], lay["lens"]))
+             and ours[-1] - lay["lens"][-1] in (0, BURN_GAP)]
+    return max(found, key=lambda lay: len(lay["releases"]), default=None)
 
 
 def known_layouts(net, mb_ids, ids, report):
@@ -1375,6 +1395,16 @@ def diagnose(disc, ids, net, ar_res, ct_res, max_off, report):
         for i in range(n):
             rows[i]["cd_sectors"] = ours[i]  # the layout itself is a known pressing
 
+    # A layout almost nobody has submitted may be a copy, so do not take it for the normal CD.
+    submissions = max([conf for t in ar or [] for _, conf, _ in t] + [ct_res.get("top_confidence") or 0])
+    rare = ar_res.get("status") == "NO_MATCH" and submissions < RARE
+    burned = None
+    if rare:
+        try:
+            burned = burned_from(disc, known_layouts(net, ct_res.get("_mb_ids", []), ids, report) or [])
+        except Exception as e:
+            diag["summary"].append(f"Could not fetch known pressings from MusicBrainz ({e}).")
+
     # (b) Layout unknown to AccurateRip: compare with every pressing MusicBrainz knows.
     if ar_res.get("status") == "NOT_IN_DATABASE":
         try:
@@ -1382,6 +1412,7 @@ def diagnose(disc, ids, net, ar_res, ct_res, max_off, report):
         except Exception as e:
             layouts = None
             diag["summary"].append(f"Could not fetch known pressings from MusicBrainz ({e}).")
+        burned = burned_from(disc, layouts or [])
         same_n = [l for l in (layouts or []) if len(l["lens"]) == n]
         diag["layouts_known"] = len(layouts or [])
         diag["layouts_compared"] = len(same_n)
@@ -1422,6 +1453,11 @@ def diagnose(disc, ids, net, ar_res, ct_res, max_off, report):
                                    how="AccurateRip conf %d (pressing: %s)"
                                    % (targets[crc], ", ".join(lay["releases"][:2])))
 
+    if burned:
+        diag["burned_copy_of"] = {"releases": burned["releases"][:4], "lens": burned["lens"]}
+        for i in range(n):
+            rows[i]["cd_sectors"] = burned["lens"][i]
+
     # (c) Audio hints for every track.
     for i in range(n):
         rows[i].update(audio_hints(disc.pcm[i]))
@@ -1435,28 +1471,37 @@ def diagnose(disc, ids, net, ar_res, ct_res, max_off, report):
     if good:
         S.append(f"{tracks_phrase(good)}: verified bit-perfect copies of a real CD.")
     length_off = [r for r in bad if r.get("cd_sectors") is not None and r["cd_sectors"] != r["sectors"]]
-    if length_off:
+    if burned:
+        S.append(f"This looks like a rip of a burned copy, not of the original CD. {tracks_phrase(range(1, n))} are each "
+                 f"exactly 2 seconds longer than on the CD (pressing: {', '.join(burned['releases'][:2])}) and end in "
+                 "that much silence, which is the gap CD burning software adds between tracks. It cannot be a "
+                 "straight copy of the CD, and ripping the same disc again won't help.")
+    elif length_off:
         detail = ", ".join("%d (%+d sectors, %+.2f s)" % (r["track"], r["sectors"] - r["cd_sectors"],
                                                           (r["sectors"] - r["cd_sectors"]) / 75)
                            for r in length_off)
         S.append("Tracks whose length matches no known pressing, so they cannot be a straight copy of "
                  "this CD: " + detail + ".")
     same_len = [r["track"] for r in bad if r.get("cd_sectors") == r["sectors"]]
-    if same_len:
+    if same_len and not burned:
         S.append(f"{tracks_phrase(same_len)}: the length matches the CD exactly, but the audio matches "
                  "no rip of it at any read offset. The sound itself was changed (volume change, normalization, "
                  "EQ, or a lossy round trip) or the rip has read errors.")
+        if rare:
+            S.append(f"Very few people have submitted a disc with these track lengths (highest confidence {submissions}), "
+                     "so this may be an unusual edition or a copy, not the normal CD.")
     # Only when nothing verified and every length is right: some genuine CDs carry this mark too.
     gains = sorted(r["volume_change"] for r in rows if r["volume_change"])
-    if len(same_len) == n and len(gains) * 2 > n:
+    if (len(same_len) == n or burned) and len(gains) * 2 > n:
         peaks = [r["peak"] for r in rows]
         peak = max(set(peaks), key=peaks.count)
         S.append("Volume changed in software: %d of %d tracks show the regular pattern this leaves in the sample "
                  "values, as if the volume was set to about %.1f%% of the original." % (len(gains), n, 100 * gains[len(gains) // 2])
                  + (" %d tracks also peak at exactly the same level, %.1f%% of full scale." %
                     (peaks.count(peak), 100 * peak / 32768) if peaks.count(peak) * 2 > n else "")
-                 + " This usually means the rip was normalized. For an exact copy, the CD has to be ripped again "
-                   "with normalization turned off.")
+                 + " This usually means the audio was normalized. For an exact copy, "
+                 + ("use a rip of an original CD." if burned else
+                    "the CD has to be ripped again with normalization turned off."))
     unknown = [r["track"] for r in bad if r.get("cd_sectors") is None]
     if unknown and not length_off and not same_len:
         S.append(f"{tracks_phrase(unknown)}: could not be checked against any known pressing.")

@@ -149,6 +149,17 @@ class World:
                      % (ids["musicbrainz_discid"], urllib.parse.quote(ids["musicbrainz_toc"])),
                      json.dumps({"releases": [release]}).encode())
 
+    def pressing(self, tracks, cd, gap=0):
+        """MusicBrainz finds the album from these tracks, and knows a pressing laid out like cd."""
+        mb, ids = "https://musicbrainz.org/ws/2/", layout(cd, gap)
+        self.respond(mb + "discid/-?toc=%s&fmt=json" % urllib.parse.quote(layout(tracks)["musicbrainz_toc"]),
+                     b'{"releases": [{"id": "r1"}]}')
+        self.respond(mb + "release/r1?inc=release-groups&fmt=json", b'{"release-group": {"id": "g1"}}')
+        disc = {"offsets": [x + 150 for x in ids["lba_offsets"]], "sectors": ids["leadout"] + 150}
+        self.respond(mb + "release?release-group=g1&inc=discids&limit=100&fmt=json",
+                     json.dumps({"releases": [{"country": "US", "date": "2001",
+                                               "media": [{"discs": [disc]}]}]}).encode())
+
     def known(self, tracks, conf=50):
         """Both databases know this disc."""
         self.accuraterip(tracks, ar_block(album_ar(tracks), conf))
@@ -351,8 +362,8 @@ def test_untouched_audio_shows_no_volume_change(noise):
     assert [rc.volume_change(packed(t)) for t in music_like() + noise] == [None] * 7
 
 
-def explanation(report):
-    return [x for x in report["diagnosis"]["summary"] if "Volume changed in software" in x]
+def explanation(report, text="Volume changed in software"):
+    return [x for x in report["diagnosis"]["summary"] if text in x]
 
 
 def test_normalized_album_is_rejected_and_explained(world):
@@ -377,6 +388,43 @@ def test_one_quieter_track_is_not_called_a_normalized_album(world, others):
     world.known(cd)
     code, r = world.run(world.album([others(cd[0]), scaled(cd[1], 0.98), others(cd[2])]))
     assert (code, explanation(r)) == (1, [])
+
+
+def burned(cd, gap):
+    """The CD copied to a blank disc, with gap (samples) added after every track but the last."""
+    return [np.concatenate([t, gap]) for t in cd[:-1]] + [cd[-1]]
+
+
+SILENCE = np.zeros((2 * 44100, 2), np.int16)
+
+
+@pytest.mark.parametrize("submitted", [True, False], ids=["two submissions", "not in database"])
+def test_burned_copy_is_explained(world, submitted):
+    cd = music_like()
+    album = burned([scaled(t, 0.98) for t in cd], SILENCE)
+    world.accuraterip(album, *([ar_block([1, 2, 3], 2)] if submitted else []))
+    world.pressing(album, cd)
+    code, r = world.run(world.album(album))
+    assert (code, world.converted()) == (1, [])
+    assert "Tracks 1-2 are each exactly 2 seconds longer" in explanation(r, "burned copy")[0]
+    assert "use a rip of an original CD" in explanation(r)[0]
+    assert explanation(r, "matches the CD exactly") == []
+
+
+@pytest.mark.parametrize("gap", [make_noise([150], seed=5)[0], SILENCE[:-SECTOR]], ids=["not silent", "not 2 seconds"])
+def test_other_length_differences_are_not_called_burned(world, noise, gap):
+    album = burned(noise, gap)
+    world.accuraterip(album, ar_block([1, 2, 3, 4], 2))
+    world.pressing(album, noise)
+    code, r = world.run(world.album(album))
+    assert (code, explanation(r, "burned copy")) == (1, [])
+    assert "highest confidence 2" in explanation(r, "Very few people")[0]
+
+
+def test_well_known_disc_is_not_called_unusual(world, noise):
+    world.known(noise)
+    code, r = world.run(world.album([one_sample(t) for t in noise]))
+    assert (code, explanation(r, "Very few people")) == (1, [])
 
 
 def test_cd_mastered_with_a_volume_change_still_passes(world):
@@ -423,13 +471,7 @@ def test_gap_layout_rescues_a_disc_accuraterip_does_not_know(world, noise):
 def test_gap_layout_from_musicbrainz_when_ctdb_is_down(world, noise):
     world.accuraterip(noise, ar_block(album_ar(noise), 2))
     world.accuraterip(noise, ar_block(album_ar(noise), 200), gap=32)
-    mb, ids = "https://musicbrainz.org/ws/2/", layout(noise, 32)
-    world.respond(mb + "discid/-?toc=%s&fmt=json" % urllib.parse.quote(layout(noise)["musicbrainz_toc"]),
-                  b'{"releases": [{"id": "r1"}]}')
-    world.respond(mb + "release/r1?inc=release-groups&fmt=json", b'{"release-group": {"id": "g1"}}')
-    disc = {"offsets": [x + 150 for x in ids["lba_offsets"]], "sectors": ids["leadout"] + 150}
-    world.respond(mb + "release?release-group=g1&inc=discids&limit=100&fmt=json",
-                  json.dumps({"releases": [{"country": "US", "media": [{"discs": [disc]}]}]}).encode())
+    world.pressing(noise, noise, gap=32)
     code, r = world.verify(world.album(noise))
     assert (code, r["accuraterip"]["pregap_sectors"]) == (0, 32)
 
