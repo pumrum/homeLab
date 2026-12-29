@@ -39,7 +39,8 @@ What it does, in order (the source folder is only ever read, never changed):
                rip logs are compared with the audio as it is now.
   5. Decide:   continue only if every track matches AccurateRip. If AccurateRip
                has no result, a full CUETools match is accepted, or a clean
-               rip log with --trust-log. A rejection gets a detailed diagnosis.
+               rip log with --trust-log. A rejection gets a detailed diagnosis,
+               including signs of MP3 or of a volume change (normalization).
   6. Identify: MusicBrainz release, then CTDB's copy of its metadata, then the
                cue sheet or the files' own tags (flagged for review).
   7. Convert:  fresh Apple Lossless files built from the decoded audio (so none
@@ -88,7 +89,7 @@ except ImportError:
     SSL_CONTEXT = ssl.create_default_context()
 
 TOOL = "music_ripCheck"
-VERSION = "2.4"
+VERSION = "2.5"
 USER_AGENT = f"{TOOL}/{VERSION} (personal CD collection tool)"
 SECTOR = 588                    # stereo samples per CD sector
 MASK = 0xFFFFFFFF
@@ -1254,9 +1255,9 @@ def audio_hints(arr):
     quality AAC/Ogg usually leave no such trace, so absence proves nothing."""
     x = arr.view("<i2").reshape(-1, 2)
     if len(x) == 0:
-        return {"peak_db": None, "full_scale_samples": 0, "cutoff_khz": None}
+        return {"peak": None, "peak_db": None, "full_scale_samples": 0, "cutoff_khz": None}
     peak = int(np.abs(x.astype(np.int32)).max())
-    out = {"peak_db": round(20 * np.log10(peak / 32768), 1) if peak else None,
+    out = {"peak": peak, "peak_db": round(20 * np.log10(peak / 32768), 1) if peak else None,
            "full_scale_samples": int(np.count_nonzero((x == 32767) | (x == -32768)))}
     mono = x.astype(np.float32).mean(axis=1)
     n, W = len(mono), 8192
@@ -1280,6 +1281,41 @@ def audio_hints(arr):
             break
     out["cutoff_khz"] = cutoff
     return out
+
+
+def volume_change(arr):
+    """The gain, such as 0.98, if this audio's volume was changed in software, else None.
+    Multiplying whole-number samples and going back to whole numbers leaves a regular mark:
+    turning down makes evenly spaced values twice as common as their neighbors, and turning
+    up leaves evenly spaced values unused. Misses changes that add dither and cuts of more
+    than about 2 dB. Some genuine CDs were mastered this way, so this proves nothing alone."""
+    counts = np.bincount(arr.view("<i2").astype(np.int32) + 32768, minlength=65536).astype(float)
+    window = np.hanning(67)[1:-1]
+    window /= window.sum()
+    usual = counts
+    for _ in range(2):  # what each value's count would be if it were in line with its neighbors
+        usual = np.convolve(np.pad(usual, 32, mode="reflect"), window, "valid")
+    value = np.arange(-32768, 32768)
+    best, most = None, 0
+    for sign in (1, -1):
+        usable = (value * sign > 25) & (usual >= 100)  # skip near silence and rarely used values
+        unused = counts < 0.4 * usual
+        # Turning down never leaves values unused, so if a fair share are, it was turned up.
+        turned_down = np.count_nonzero(usable & unused) < 0.005 * np.count_nonzero(usable)
+        at = np.sort(np.abs(value[usable & ((counts > 1.5 * usual) if turned_down else unused)]))
+        if len(at) < 8:
+            continue
+        gaps = np.diff(at)
+        step = float(np.median(gaps))
+        if step < 2:
+            continue
+        steps = np.maximum(np.rint(gaps / step), 1)
+        even = np.abs(gaps - steps * step) <= 1.01
+        if even.mean() < 0.9 or len(at) < 0.6 * steps.sum() or len(at) <= most:
+            continue
+        step = gaps.sum() / steps.sum()
+        best, most = float(step / (step + 1) if turned_down else step / (step - 1)), len(at)
+    return best
 
 
 def known_layouts(net, mb_ids, ids, report):
@@ -1389,6 +1425,8 @@ def diagnose(disc, ids, net, ar_res, ct_res, max_off, report):
     # (c) Audio hints for every track.
     for i in range(n):
         rows[i].update(audio_hints(disc.pcm[i]))
+        gain = volume_change(disc.pcm[i])
+        rows[i]["volume_change"] = round(gain, 4) if gain else None
 
     # (d) Plain-language verdicts.
     S = diag["summary"]
@@ -1408,6 +1446,17 @@ def diagnose(disc, ids, net, ar_res, ct_res, max_off, report):
         S.append(f"{tracks_phrase(same_len)}: the length matches the CD exactly, but the audio matches "
                  "no rip of it at any read offset. The sound itself was changed (volume change, normalization, "
                  "EQ, or a lossy round trip) or the rip has read errors.")
+    # Only when nothing verified and every length is right: some genuine CDs carry this mark too.
+    gains = sorted(r["volume_change"] for r in rows if r["volume_change"])
+    if len(same_len) == n and len(gains) * 2 > n:
+        peaks = [r["peak"] for r in rows]
+        peak = max(set(peaks), key=peaks.count)
+        S.append("Volume changed in software: %d of %d tracks show the regular pattern this leaves in the sample "
+                 "values, as if the volume was set to about %.1f%% of the original." % (len(gains), n, 100 * gains[len(gains) // 2])
+                 + (" %d tracks also peak at exactly the same level, %.1f%% of full scale." %
+                    (peaks.count(peak), 100 * peak / 32768) if peaks.count(peak) * 2 > n else "")
+                 + " This usually means the rip was normalized. For an exact copy, the CD has to be ripped again "
+                   "with normalization turned off.")
     unknown = [r["track"] for r in bad if r.get("cd_sectors") is None]
     if unknown and not length_off and not same_len:
         S.append(f"{tracks_phrase(unknown)}: could not be checked against any known pressing.")

@@ -330,6 +330,63 @@ def test_tracks_from_different_pressings_are_flagged(world, noise):
     assert any("Mixed result sets" in x for x in r["review"])
 
 
+def music_like(sectors=(400, 420, 410), seed=3):
+    """Longer tracks where quiet values are common, as in music. A volume change shows only then."""
+    rng = np.random.default_rng(seed)
+    return [np.rint(rng.normal(0, 500, (n * SECTOR, 2))).astype(np.int16) for n in sectors]
+
+
+def scaled(track, gain, how=np.trunc):
+    return how(track * gain).astype(np.int16)
+
+
+@pytest.mark.parametrize("how", [np.trunc, np.rint])
+@pytest.mark.parametrize("gain", [0.98, 0.9013, 1.0347, 1.2011, 1.4937])
+def test_volume_change_is_measured(gain, how):
+    track = music_like([400])[0]
+    assert rc.volume_change(packed(scaled(track, gain, how))) == pytest.approx(gain, abs=0.003)
+
+
+def test_untouched_audio_shows_no_volume_change(noise):
+    assert [rc.volume_change(packed(t)) for t in music_like() + noise] == [None] * 7
+
+
+def explanation(report):
+    return [x for x in report["diagnosis"]["summary"] if "Volume changed in software" in x]
+
+
+def test_normalized_album_is_rejected_and_explained(world):
+    cd = music_like()
+    world.known(cd)
+    code, r = world.run(world.album([scaled(t, 0.98) for t in cd]))
+    assert (code, r["result"]) == (1, "REJECTED: not verified")
+    assert world.converted() == []
+    assert "3 of 3 tracks" in explanation(r)[0] and "about 98.0% of the original" in explanation(r)[0]
+
+
+def test_other_changes_are_not_called_normalized(world):
+    cd = music_like()
+    world.known(cd)
+    code, r = world.run(world.album([one_sample(t) for t in cd]))
+    assert (code, explanation(r)) == (1, [])
+
+
+@pytest.mark.parametrize("others", [lambda t: t, one_sample], ids=["others verify", "others altered"])
+def test_one_quieter_track_is_not_called_a_normalized_album(world, others):
+    cd = music_like()
+    world.known(cd)
+    code, r = world.run(world.album([others(cd[0]), scaled(cd[1], 0.98), others(cd[2])]))
+    assert (code, explanation(r)) == (1, [])
+
+
+def test_cd_mastered_with_a_volume_change_still_passes(world):
+    """The pattern is only ever an explanation: a disc the databases know passes with or without it."""
+    cd = [scaled(t, 0.98) for t in music_like()]
+    world.known(cd)
+    code, r = world.verify(world.album(cd))
+    assert (code, r["accuraterip"]["status"], r["review"]) == (0, "PASS", [])
+
+
 # --------------------------------------------------------------------------
 # The gap before track 1
 # --------------------------------------------------------------------------
