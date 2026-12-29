@@ -168,18 +168,28 @@ class World:
 
     def album(self, tracks, names="%02d Song.flac", folder="album", rate=44100):
         d = self.tmp / folder
-        d.mkdir(exist_ok=True)
+        d.mkdir(parents=True, exist_ok=True)
         for i, t in enumerate(tracks, 1):
             sf.write(str(d / (names % i)), t, rate, subtype="PCM_16")
         return d
 
-    def run(self, album, *options):
-        """Returns (exit code, the saved JSON report)."""
+    def start(self, folder, *options):
         shutil.rmtree(self.out / "_reports", ignore_errors=True)
-        self.monkeypatch.setattr(sys, "argv", ["music_ripCheck.py", str(album), "-o", str(self.out), "--cache",
+        self.monkeypatch.setattr(sys, "argv", ["music_ripCheck.py", str(folder), "-o", str(self.out), "--cache",
                                                str(self.cache), "--offline", "--max-offset", "200"] + list(options))
         code = rc.main()
         self.printed = self.capsys.readouterr().out
+        return code
+
+    def run_many(self, folder, *options):
+        """Returns (exit code, the saved summary)."""
+        code = self.start(folder, *options)
+        summary, = (self.out / "_reports").glob("summary-*.txt")
+        return code, summary.read_text()
+
+    def run(self, album, *options):
+        """Returns (exit code, the saved JSON report)."""
+        code = self.start(album, *options)
         report, = (self.out / "_reports").glob("*.json")
         return code, json.loads(report.read_text())
 
@@ -753,6 +763,177 @@ def test_saved_report_has_no_color_codes(world, noise):
     assert text.read_text().startswith("music_ripCheck " + rc.VERSION)
     assert "\033" not in text.read_text()
     assert "\033[" in rc.colorize("RESULT: REJECTED")
+
+
+# --------------------------------------------------------------------------
+# Many albums in one run
+# --------------------------------------------------------------------------
+
+def section(summary, heading):
+    """The lines of one part of the summary."""
+    for part in summary.split("\n\n"):
+        if part.startswith(heading):
+            return part.strip().split("\n")
+    return []
+
+
+def albums_in(summary, heading):
+    return [x.strip() for x in section(summary, heading)[1:] if not x.startswith("   ")]
+
+
+def test_albums_are_found_at_any_depth(tmp_path):
+    for f in ["Artist 10/Album/01.flac", "Artist 2/Album/01.flac", "Artist 2/Album/clean/01.flac",
+              "Artist 2/Box/CD1/01.m4a", "Loose/01.MP3", "Artist 2/Album/Scans/front.jpg", ".hidden/01.flac",
+              "Empty/notes.txt", "out/Old Album/01.m4a", "Artist 2/._x/01.flac", "Mac/._01.flac"]:
+        (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / f).write_bytes(b"x")
+    found = rc.find_albums(str(tmp_path), str(tmp_path / "out"))
+    assert [str(Path(f).relative_to(tmp_path)) for f in found] == [
+        "Artist 2/Album", "Artist 2/Album/clean", "Artist 2/Box/CD1", "Artist 10/Album", "Loose"]
+
+
+def test_folder_of_albums_gets_a_summary(world, noise):
+    world.known(noise)
+    world.album(noise, folder="music/Artist A/Good")
+    world.album([noise[0], one_sample(noise[1]), noise[2], noise[3]], folder="music/Artist A/Altered")
+    world.album(noise[:2], folder="music/Artist B/Deep/Unknown")
+    lossy = world.tmp / "music/Artist B/Lossy"
+    lossy.mkdir()
+    (lossy / "01.mp3").write_bytes(b"x")
+    world.accuraterip(noise[:2])
+    world.ctdb(noise[:2])
+    code, summary = world.run_many(world.tmp / "music", "--verify-only")
+    assert code == 1
+    assert "Albums checked: 4" in summary
+    assert albums_in(summary, "Passed:") == ["Artist A/Good"]
+    rejected = section(summary, "Rejected: 3")
+    assert albums_in(summary, "Rejected: 3") == [
+        "Artist A/Altered", "Artist B/Deep/Unknown", "Artist B/Lossy"]
+    assert "      Likely reason: 3 of 4 tracks verified" in rejected
+    assert len(list((world.out / "_reports").glob("*.json"))) == 4
+    assert "\033" not in summary
+    assert "[4/4] Artist B/Lossy" in world.printed and "decoded track" not in world.printed
+
+
+def test_one_broken_album_does_not_stop_the_rest(world, noise, monkeypatch):
+    world.known(noise)
+    for name in "ABC":
+        world.album(noise, folder="music/" + name)
+    real = rc.intake
+
+    def broken(folder, report):
+        if folder.endswith("B"):
+            raise ValueError("boom")
+        return real(folder, report)
+    monkeypatch.setattr(rc, "intake", broken)
+    code, summary = world.run_many(world.tmp / "music", "--verify-only")
+    assert code == 1
+    assert "      ValueError: boom" in section(summary, "Stopped by an unexpected error: 1")
+    assert albums_in(summary, "Passed:") == ["A", "C"]
+
+
+def test_stopping_early_still_gives_a_summary(world, noise, monkeypatch):
+    world.known(noise)
+    for name in "ABC":
+        world.album(noise, folder="music/" + name)
+    real = rc.intake
+
+    def stopped(folder, report):
+        if folder.endswith("B"):
+            raise KeyboardInterrupt
+        return real(folder, report)
+    monkeypatch.setattr(rc, "intake", stopped)
+    code, summary = world.run_many(world.tmp / "music", "--verify-only")
+    assert (code, rc.QUIET) == (1, False)
+    assert "Albums checked: 1 of 3 (stopped early)" in summary
+
+
+def test_unreachable_database_is_not_listed_as_a_bad_rip(world, noise):
+    world.album(noise, folder="music/A")
+    world.album(noise, folder="music/B")
+    code, summary = world.run_many(world.tmp / "music", "--verify-only")
+    assert code == 1
+    assert section(summary, "Rejected") == []
+    assert "2" in section(summary, "Could not be checked")[0]
+
+
+def test_reports_are_named_after_the_album_and_its_folders(world, noise):
+    world.known(noise)
+    world.album(noise, folder="music/A/clean")
+    world.album(noise, folder="music/B/clean")
+    code, summary = world.run_many(world.tmp / "music", "--verify-only")
+    assert code == 0
+    for name in ("A - clean", "B - clean"):
+        report, = (world.out / "_reports").glob(name + "-*.txt")
+        assert "      Report: " + report.name in section(summary, "Passed:")
+
+
+def test_reports_with_the_same_name_do_not_replace_each_other(world, noise):
+    world.known(noise)
+    world.album(noise, folder="music/A/clean")
+    world.album(noise, folder="music/A - clean")
+    assert world.run_many(world.tmp / "music", "--verify-only")[0] == 0
+    assert len(list((world.out / "_reports").glob("A - clean-*.json"))) == 2
+
+
+def test_long_report_names_keep_the_album():
+    name = rc.report_name(" - ".join(["Björk ♫" * 20, "Box Set " * 20, "CD1"]))
+    assert name.endswith("CD1")
+    assert len(name.encode("utf-8")) <= 200
+    assert rc.report_name("AC/DC: Live") == "AC_DC_ Live"
+
+
+@pytest.mark.skipif(not HAS_ENCODER, reason="needs afconvert (macOS) or ffmpeg")
+def test_second_copy_of_an_album_does_not_replace_the_first(world, noise):
+    world.known(noise)
+    world.album(noise, folder="music/Album")
+    world.album(noise, folder="music/Album/clean")
+    code, summary = world.run_many(world.tmp / "music", "-r")
+    assert code == 1
+    assert "  Album/clean" in section(summary, "Passed, but not converted")
+    assert len(world.converted()) == 4
+
+
+def test_folder_around_one_album_is_checked_as_that_album(world, noise):
+    world.known(noise)
+    world.album(noise, folder="Download/The Album")
+    code, r = world.verify(world.tmp / "Download")
+    assert (code, Path(r["source"]).name) == (0, "The Album")
+
+
+def test_subfolders_of_an_album_need_the_recursive_option(world, noise):
+    world.known(noise)
+    album = world.album(noise)
+    world.album(noise, folder="album/clean")
+    code, r = world.verify(album)
+    assert (code, Path(r["source"]).name) == (0, "album")
+    assert "add -r" in world.printed
+    code, summary = world.run_many(album, "--verify-only", "-r")
+    assert (code, albums_in(summary, "Passed:")) == (0, ["album", "album/clean"])
+
+
+def test_release_option_is_refused_for_many_albums(world, noise):
+    world.album(noise, folder="music/A")
+    world.album(noise, folder="music/B")
+    with pytest.raises(SystemExit):
+        world.start(world.tmp / "music", "--release", "x")
+
+
+def test_a_ctdb_outage_slows_only_the_first_album(monkeypatch):
+    tries, sleeps = [], []
+
+    def down(request, timeout, context):
+        tries.append(timeout)
+        raise TimeoutError("timed out")
+    monkeypatch.setattr(rc.urllib.request, "urlopen", down)
+    monkeypatch.setattr(rc.time, "sleep", sleeps.append)
+    net = rc.Net()
+    for url, expected in [("http://db.cuetools.net/a", [30, 30, 30]), ("http://db.cuetools.net/b", [10]),
+                          ("http://www.accuraterip.com/c", [30, 30, 30])]:
+        tries.clear()
+        with pytest.raises(TimeoutError):
+            net.get(url)
+        assert tries == expected
 
 
 # --------------------------------------------------------------------------
