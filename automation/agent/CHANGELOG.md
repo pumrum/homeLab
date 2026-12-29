@@ -5,6 +5,9 @@ Versions follow [Semantic Versioning](https://semver.org/). The robot runs
 
 ## Unreleased
 
+- The workspace moved from `scripts\automation` to `automation` in the repo. Each
+  machine needs its scheduled tasks pointed at the new folder once: see "If the
+  workspace folder moves" in the README. Until then, **Update** sends a `FAIL` there.
 - The push notifications' words can now be set in `config.toml`, as optional
   `[notifications.<event>]` blocks with `{variables}`. With no blocks, nothing changes.
 - First version: stays connected to MQTT and runs jobs named in its private

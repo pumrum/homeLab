@@ -6,7 +6,7 @@ Unattended Windows automations, one package per process, sharing
 
 Start Claude Code in `C:\src\homeLab`, not a parent folder, so it loads the
 repo's rules and permissions from the start. A good first prompt for a new
-automation: "Read `scripts/automation/CLAUDE.md`, then build an automation that
+automation: "Read `automation/CLAUDE.md`, then build an automation that
 does X."
 
 | Folder | What |
@@ -20,7 +20,7 @@ does X."
 ## Set up and test
 
 ```powershell
-cd C:\src\homeLab\scripts\automation
+cd C:\src\homeLab\automation
 uv sync                          # every member + dev tools, exact versions from uv.lock
 uv run pytest                    # unit tests, synthetic data only
 uv run ruff check .
@@ -53,7 +53,7 @@ uv run ruff check .
 `env_check.py` also runs standalone from a repo clone before `uv sync`:
 
 ```powershell
-cd C:\src\homeLab\scripts\automation\tools
+cd C:\src\homeLab\automation\tools
 uv run --no-project --with playwright --with keyring python env_check.py
 ```
 
@@ -136,7 +136,7 @@ The robot runs `main`, so merging a PR is the release. Release tags are on hold.
    ```powershell
    Stop-ScheduledTask -TaskName "automation-agent"
    cd C:\src\homeLab; git switch main; git pull --ff-only
-   cd scripts\automation; uv sync; uv run python tools\env_check.py
+   cd automation; uv sync; uv run python tools\env_check.py
    Start-ScheduledTask -TaskName "automation-agent"
    ```
 

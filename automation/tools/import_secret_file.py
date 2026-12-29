@@ -6,7 +6,7 @@ read it, and saves it as %USERPROFILE%\\.<prefix>\\<name>.dpapi. Run it signed
 in as the user that runs the automation (e.g. robot). Then delete the
 original download.
 
-Run from scripts/automation:
+Run from automation/:
     uv run python tools\\import_secret_file.py automation/google-service-account C:\\Users\\<you>\\Downloads\\<key>.json
     uv run python tools\\import_secret_file.py automation/google-service-account --check
 """

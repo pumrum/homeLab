@@ -1,7 +1,7 @@
 # Repository conventions for Claude Code
 
-Global rules for the whole repo. Work under `scripts/automation/` also follows
-[`scripts/automation/CLAUDE.md`](scripts/automation/CLAUDE.md).
+Global rules for the whole repo. Work under `automation/` also follows
+[`automation/CLAUDE.md`](automation/CLAUDE.md).
 
 ## Hard rules: never violate
 

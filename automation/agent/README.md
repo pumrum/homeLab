@@ -47,7 +47,7 @@ Sign in as the user that will run the jobs (e.g. `robot`), then:
 **1. Store the MQTT login.** The prompt hides what you type:
 
 ```powershell
-cd C:\src\homeLab\scripts\automation
+cd C:\src\homeLab\automation
 uv sync
 uv run python -c "import getpass, keyring; keyring.set_password('automation/mqtt', input('MQTT user: '), getpass.getpass('MQTT password: '))"
 ```
@@ -83,7 +83,7 @@ the agent with Ctrl+C. Its log is `C:\automation\agent\logs\agent.log`.
 **4. On the robot only, start it at sign-in:**
 
 ```powershell
-$ws = "C:\src\homeLab\scripts\automation"
+$ws = "C:\src\homeLab\automation"
 $a = New-ScheduledTaskAction -Execute "$ws\.venv\Scripts\automation-agent.exe" -WorkingDirectory $ws
 $t = New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\robot"
 $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew `
@@ -248,7 +248,7 @@ task. If an agent was started by hand, the helper won't stop it, and you get a `
 after 5 minutes.
 
 ```powershell
-$ws = "C:\src\homeLab\scripts\automation"
+$ws = "C:\src\homeLab\automation"
 $a = New-ScheduledTaskAction -Execute "powershell.exe" -WorkingDirectory $ws `
   -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$ws\agent\update_agent.ps1`""
 $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -MultipleInstances IgnoreNew
@@ -276,12 +276,73 @@ job is running:
 ```powershell
 Stop-ScheduledTask -TaskName "automation-agent"
 cd C:\src\homeLab; git switch main; git pull --ff-only
-cd scripts\automation; uv sync
+cd automation; uv sync
 Start-ScheduledTask -TaskName "automation-agent"
 ```
 
 Stopping the agent while a job runs leaves that job running without reporting its
 state, so check the sensor first.
+
+### If the workspace folder moves
+
+Both scheduled tasks hold the workspace's full path, and `.venv` can't be moved. So
+when the folder moves within the repo, as it did from `scripts\automation` to
+`automation`, each machine needs these steps once. Until then its **Update** button
+sends a `FAIL` and goes back to the commit it had, and jobs keep running from there.
+
+Sign in as the user that runs the agent. Check that no job is running, and close any
+other terminal or editor that's open in the old folder.
+
+**1. Get the code and build the new environment:**
+
+```powershell
+Stop-ScheduledTask -TaskName "automation-agent"
+cd C:\src\homeLab; git switch main; git pull --ff-only
+cd automation; uv sync
+
+```
+
+**2. Point both tasks at the new folder.** This changes only what they run. Their
+trigger and settings stay the same. If a machine never had the update helper, leave out
+the `automation-agent-update` line:
+
+```powershell
+$ws = "C:\src\homeLab\automation"
+$agent = New-ScheduledTaskAction -Execute "$ws\.venv\Scripts\automation-agent.exe" -WorkingDirectory $ws
+$update = New-ScheduledTaskAction -Execute "powershell.exe" -WorkingDirectory $ws `
+  -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$ws\agent\update_agent.ps1`""
+Set-ScheduledTask -TaskName "automation-agent" -Action $agent
+Set-ScheduledTask -TaskName "automation-agent-update" -Action $update
+(Get-ScheduledTask -TaskName "automation-agent*").Actions | Format-List Execute, Arguments, WorkingDirectory
+Start-ScheduledTask -TaskName "automation-agent"
+
+```
+
+Every path it lists should be in the new folder.
+
+**3. Check it in Home Assistant.** The device comes back, **Version** shows the new
+commit, a job's **Run** button works, and **Update** sends a `PASS`. Then restart the
+machine, and check that the device comes back by itself.
+
+**4. Remove what's left of the old folder,** once all of that works. Git leaves behind
+the files it ignores: the old `.venv`, caches, and anything in `triage`. Look first,
+and move out anything you want to keep:
+
+```powershell
+cd C:\src\homeLab
+Get-ChildItem scripts\automation -Force -Recurse -File | Where-Object FullName -notlike "*\.venv\*" | Select-Object FullName
+
+```
+
+Then delete it:
+
+```powershell
+Remove-Item C:\src\homeLab\scripts\automation -Recurse -Force
+
+```
+
+To go back to a commit from before the move, do steps 1 and 2 with that commit and the
+old folder. Nothing in `C:\automation` changes either way.
 
 ## Remove a job from Home Assistant
 

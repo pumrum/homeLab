@@ -18,9 +18,9 @@ Build a new automation in this repo. The working directory is the `homeLab` repo
 
 ## Before writing code
 
-1. Read `CLAUDE.md` and `scripts/automation/CLAUDE.md`, and follow them throughout. Then
-   read `scripts/automation/README.md` and the closest existing process folder as a
-   working example. Read `scripts/automation/agent/README.md` for how jobs get scheduled.
+1. Read `CLAUDE.md` and `automation/CLAUDE.md`, and follow them throughout. Then
+   read `automation/README.md` and the closest existing process folder as a
+   working example. Read `automation/agent/README.md` for how jobs get scheduled.
 2. Don't read anything under `C:\automation`, or any real config, key, or token. Don't
    run anything against a real site or host unless I ask.
 3. Ask me what the brief leaves unclear, then give me a short plan: the modules, what
@@ -40,7 +40,7 @@ its tests from that.
 
 Use whichever of these fits, and apply the same care to any other kind of source:
 
-- **Web:** follow "Browser rules" in `scripts/automation/CLAUDE.md`. With my OK, you may
+- **Web:** follow "Browser rules" in `automation/CLAUDE.md`. With my OK, you may
   load a public page once in the built-in browser. Never sign in to anything yourself.
   Add a `--dump` option so I can capture the page's structure on the test workstation.
 - **SSH or another remote system:**

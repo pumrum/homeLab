@@ -1,6 +1,6 @@
 # Automation standards
 
-Applies to everything under `scripts/automation/`. The repo-wide rules in the
+Applies to everything under `automation/`. The repo-wide rules in the
 root `CLAUDE.md` (US English, public repo, no bank names, ask before push/PR)
 apply too.
 Machine setup: [`machine-prep.md`](machine-prep.md).
@@ -79,7 +79,7 @@ Stop-ScheduledTask -TaskName "automation-agent"
 cd C:\src\homeLab
 git fetch origin
 git switch <branch>
-cd scripts\automation
+cd automation
 uv sync
 
 ```
@@ -96,7 +96,7 @@ Start-ScheduledTask -TaskName "automation-agent"
 | Path | Purpose |
 | --- | --- |
 | `C:\src\homeLab` | Repo clone. Read-only on the robot (anonymous clone, push disabled) |
-| `C:\src\homeLab\scripts\automation\<process>` | One folder per automation (code only) |
+| `C:\src\homeLab\automation\<process>` | One folder per automation (code only) |
 | `C:\automation\<process>\` | That automation's private, writable data, outside the repo |
 | `C:\automation\<process>\config.toml` | Real config. Never read it |
 | `C:\automation\<process>\data\` | Output data files |
@@ -258,7 +258,7 @@ Use these from `automation_common` instead of writing your own:
 ## Fixing a site change
 
 1. The maintainer copies a failed run's `fail_*` files and `report.txt` /
-   `run.log` into `scripts/automation/triage/` (git-ignored).
+   `run.log` into `automation/triage/` (git-ignored).
 2. Read them: which item and step failed, what the page outline shows now.
 3. Update the selector candidates (add the new one first; keep old ones
    unless they now match the wrong element). Update the synthetic fixture to

@@ -81,7 +81,7 @@ how this kind of sign-in usually works, and have only run against a test site.
 ## Set up each machine
 
 Do these signed in as the Windows user that runs the job, in
-`C:\src\homeLab\scripts\automation`.
+`C:\src\homeLab\automation`.
 
 **1. Store the sign-in.** The prompt hides the password:
 

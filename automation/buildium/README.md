@@ -286,7 +286,7 @@ forced and keyboard fallbacks, which only run if the normal click fails.
 ## Set up each machine
 
 Do these signed in as the Windows user that runs the job, in
-`C:\src\homeLab\scripts\automation`.
+`C:\src\homeLab\automation`.
 
 **1. Store each entity's sign-in.** Run this once per entity, with its key in place of
 `entity1`. The prompt hides the password:
