@@ -13,8 +13,12 @@ music_ripCheck.py: verify that a folder holding one audio CD's rip is bit-perfec
 then convert it to tagged Apple Lossless (.m4a) and prove the conversion is exact.
 
 Usage:
-    uv run music_ripCheck.py [ALBUM_DIR] [-o OUT_ROOT] [--verify-only] [--release MBID]
-    (without ALBUM_DIR it asks for the folder; run with --help for every option)
+    uv run music_ripCheck.py [FOLDER] [-o OUT_ROOT] [--verify-only] [--release MBID]
+    (without FOLDER it asks for one; run with --help for every option)
+
+FOLDER is one album, or a folder of albums at any depth, such as Artist/Album. Every
+folder in it that has audio files is then checked as an album of its own, and the run
+ends with a summary, which is also saved in OUT_ROOT/_reports.
 
 Input: one folder per CD, as FLAC, WAV, AIFF, or Apple Lossless files, one file per
 track or a single disc image with a cue sheet. Cue sheets, rip logs (XLD, EAC, and
@@ -72,6 +76,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -90,7 +95,7 @@ except ImportError:
     SSL_CONTEXT = ssl.create_default_context()
 
 TOOL = "music_ripCheck"
-VERSION = "2.5"
+VERSION = "2.6"
 USER_AGENT = f"{TOOL}/{VERSION} (personal CD collection tool)"
 SECTOR = 588                    # stereo samples per CD sector
 MASK = 0xFFFFFFFF
@@ -113,8 +118,12 @@ class Rejected(Exception):
     """The album failed a check; nothing is converted."""
 
 
+QUIET = False                   # set while checking many albums: only their results are printed
+
+
 def log(msg=""):
-    print(msg, flush=True)
+    if not QUIET:
+        print(msg, flush=True)
 
 
 def sha256_file(path):
@@ -144,6 +153,7 @@ class Net:
         self.cache_dir = cache_dir
         self.offline = offline
         self._last_mb = 0.0
+        self._ctdb_down = False
         if cache_dir:
             os.makedirs(cache_dir, exist_ok=True)
 
@@ -168,23 +178,29 @@ class Net:
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         if accept:
             req.add_header("Accept", accept)
+        # CUETools has long outages. Once it has failed, later albums give it one short try each.
+        is_ctdb = "db.cuetools.net" in url
+        hurry = is_ctdb and self._ctdb_down
         for attempt in range(4):
             try:
-                with urllib.request.urlopen(req, timeout=30, context=SSL_CONTEXT) as r:
+                with urllib.request.urlopen(req, timeout=10 if hurry else 30, context=SSL_CONTEXT) as r:
                     data = r.read()
+                self._ctdb_down = self._ctdb_down and not is_ctdb
                 break
             except urllib.error.HTTPError as e:
                 if e.code == 404:
                     data = None
                     break
-                if e.code in (429, 500, 502, 503, 504) and attempt < 3:
+                if e.code in (429, 500, 502, 503, 504) and attempt < 3 and not hurry:
                     time.sleep(2 * (attempt + 1))  # busy server: wait 2, 4, 6 seconds
                     continue
+                self._ctdb_down = self._ctdb_down or is_ctdb
                 raise
             except (urllib.error.URLError, TimeoutError, OSError):
-                if attempt < 2:  # timeouts and dropped connections: two more tries
+                if attempt < 2 and not hurry:  # timeouts and dropped connections: two more tries
                     time.sleep(2 * (attempt + 1))
                     continue
+                self._ctdb_down = self._ctdb_down or is_ctdb
                 raise
         if self.cache_dir:
             with open(self._cache_path(url), "wb") as f:
@@ -1374,7 +1390,7 @@ def diagnose(disc, ids, net, ar_res, ct_res, max_off, report):
     n = len(disc.lengths)
     ours = [L // SECTOR for L in disc.lengths]
     rows = [{"track": i + 1, "sectors": ours[i], "verified": False, "how": None} for i in range(n)]
-    diag = {"tracks": rows, "summary": [], "layouts_compared": 0}
+    diag = {"tracks": rows, "summary": [], "reasons": [], "layouts_compared": 0}
     report["diagnosis"] = diag
 
     # (a) AccurateRip had this layout: retry each failed track on its own, any offset, any pressing.
@@ -1465,18 +1481,21 @@ def diagnose(disc, ids, net, ar_res, ct_res, max_off, report):
         rows[i]["volume_change"] = round(gain, 4) if gain else None
 
     # (d) Plain-language verdicts.
-    S = diag["summary"]
+    S, short = diag["summary"], diag["reasons"]
     good = [r["track"] for r in rows if r["verified"]]
     bad = [r for r in rows if not r["verified"]]
     if good:
+        short.append(f"{len(good)} of {n} tracks verified")
         S.append(f"{tracks_phrase(good)}: verified bit-perfect copies of a real CD.")
     length_off = [r for r in bad if r.get("cd_sectors") is not None and r["cd_sectors"] != r["sectors"]]
     if burned:
+        short.append("rip of a burned copy")
         S.append(f"This looks like a rip of a burned copy, not of the original CD. {tracks_phrase(range(1, n))} are each "
                  f"exactly 2 seconds longer than on the CD (pressing: {', '.join(burned['releases'][:2])}) and end in "
                  "that much silence, which is the gap CD burning software adds between tracks. It cannot be a "
                  "straight copy of the CD, and ripping the same disc again won't help.")
     elif length_off:
+        short.append("track lengths match no known pressing")
         detail = ", ".join("%d (%+d sectors, %+.2f s)" % (r["track"], r["sectors"] - r["cd_sectors"],
                                                           (r["sectors"] - r["cd_sectors"]) / 75)
                            for r in length_off)
@@ -1493,6 +1512,7 @@ def diagnose(disc, ids, net, ar_res, ct_res, max_off, report):
     # Only when nothing verified and every length is right: some genuine CDs carry this mark too.
     gains = sorted(r["volume_change"] for r in rows if r["volume_change"])
     if (len(same_len) == n or burned) and len(gains) * 2 > n:
+        short.append("volume changed (normalized)")
         peaks = [r["peak"] for r in rows]
         peak = max(set(peaks), key=peaks.count)
         S.append("Volume changed in software: %d of %d tracks show the regular pattern this leaves in the sample "
@@ -1534,6 +1554,8 @@ def diagnose(disc, ids, net, ar_res, ct_res, max_off, report):
                      else " (a damaged or different disc, or a drive problem the log did not catch)."))
     cut = [r for r in rows if r.get("cutoff_khz")]
     if cut:
+        if len(cut) * 2 > n and not good:
+            short.append("probably made from MP3s")
         S.append("Sharp high-frequency cutoff, a common sign of MP3 in the file's history: "
                  + ", ".join(f"track {r['track']} at {r['cutoff_khz']:.2f} kHz" for r in cut)
                  + (" (these tracks did verify, so treat this as a false alarm there)"
@@ -1817,11 +1839,23 @@ def convert(tracks, pcm, md, cover, ar_res, out_root, report):
 # Report
 # --------------------------------------------------------------------------
 
-def write_reports(report, out_root, album_dir, final_folder):
+def report_name(name, limit=200):
+    """A file name for an album's report. A long one loses its start, not its end, because the
+    end names the album. Counted in bytes, as file systems do."""
+    name = safe_name(name, len(name) or 1)
+    while len(name.encode("utf-8")) > limit:
+        name = name[1:]
+    return name.strip(" -") or "_"
+
+
+def write_reports(report, out_root, album_dir, final_folder, name=None):
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     rdir = os.path.join(out_root, "_reports")
     os.makedirs(rdir, exist_ok=True)
-    base = os.path.join(rdir, f"{safe_name(os.path.basename(os.path.abspath(album_dir)))}-{stamp}")
+    name = f"{report_name(name or os.path.basename(os.path.abspath(album_dir)))}-{stamp}"
+    base, k = os.path.join(rdir, name), 2
+    while os.path.exists(base + ".json"):  # same name in the same second (many albums in one run)
+        base, k = os.path.join(rdir, f"{name}-{k}"), k + 1
     for sec in ("accuraterip", "ctdb"):
         for k in [k for k in report.get(sec, {}) if k.startswith("_")]:
             report[sec].pop(k)
@@ -2050,7 +2084,7 @@ def ask_for_folder():
     """Ask until a real folder is given. Blank lines are ignored, so a stray one pasted along
     with the command is not taken as the answer."""
     while True:
-        text = input("Album folder (paste the path, or press Ctrl-C to quit): ").strip()
+        text = input("Album folder, or a folder of albums (paste the path, or press Ctrl-C to quit): ").strip()
         if not text:
             continue
         folder = pasted_folder(text)
@@ -2059,41 +2093,19 @@ def ask_for_folder():
         log(f"  Not a folder: {text}")
 
 
-def main():
-    ap = argparse.ArgumentParser(description="Verify a lossless CD rip against AccurateRip, then convert to tagged ALAC.")
-    ap.add_argument("album_dir", nargs="?",
-                    help="folder holding one CD's rip: FLAC, WAV, AIFF, or ALAC tracks, or a disc image with a "
-                         "cue sheet (asks for it if left out)")
-    ap.add_argument("-o", "--out", default=f"{TOOL}-output",
-                    help=f"output root folder (default: ./{TOOL}-output)")
-    ap.add_argument("--verify-only", action="store_true", help="check and report, but do not convert")
-    ap.add_argument("--release", help="MusicBrainz release ID to use when several match")
-    ap.add_argument("--country", default="US", help="preferred release country when several match (default US)")
-    ap.add_argument("--max-offset", type=int, default=DEFAULT_MAX_OFFSET, help="read offset search range in samples")
-    ap.add_argument("--cache", help="folder to cache database responses in (reused on later runs)")
-    ap.add_argument("--offline", action="store_true", help="use only cached database responses")
-    ap.add_argument("--no-color", action="store_true", help="plain terminal output (also honors NO_COLOR)")
-    ap.add_argument("--trust-log", action="store_true",
-                    help="when no database knows the disc, accept a clean secure-mode rip log whose checksums match")
-    args = ap.parse_args()
+def wants_color(args):
+    return sys.stdout.isatty() and not args.no_color and not os.environ.get("NO_COLOR")
 
-    album_dir = args.album_dir
-    if album_dir is None:
-        if not sys.stdin.isatty():
-            ap.error("no album folder given")
-        try:
-            album_dir = ask_for_folder()
-        except (EOFError, KeyboardInterrupt):
-            log("")
-            return 130
-    if not os.path.isdir(album_dir):
-        ap.error(f"not a folder: {album_dir}")
-    out_root = os.path.abspath(args.out)
-    os.makedirs(out_root, exist_ok=True)
-    net = Net(args.cache, args.offline)
-    report = {"tool": f"{TOOL} {VERSION}", "started": dt.datetime.now().isoformat(timespec="seconds"),
-              "source": os.path.abspath(album_dir), "result": None,
-              "problems": [], "review": [], "notes": []}
+
+def new_report(album_dir):
+    return {"tool": f"{TOOL} {VERSION}", "started": dt.datetime.now().isoformat(timespec="seconds"),
+            "source": os.path.abspath(album_dir), "result": None,
+            "problems": [], "review": [], "notes": []}
+
+
+def check_album(album_dir, args, out_root, net, report, name=None):
+    """Check one album, convert it if it passes, and save its report. Returns the exit code.
+    name: what to call the report instead of the folder's own name."""
     final = None
     try:
         log(f"[1-2] Inspecting {album_dir}")
@@ -2290,11 +2302,176 @@ def main():
     finally:
         if report["result"] is None:
             report["result"] = "ERROR (see traceback)"
-        path, txt = write_reports(report, out_root, album_dir, final)
+        path, txt = write_reports(report, out_root, album_dir, final, name)
+        report["saved_as"] = path
         log("")
-        use_color = sys.stdout.isatty() and not args.no_color and not os.environ.get("NO_COLOR")
-        log(colorize(txt) if use_color else txt)
+        log(colorize(txt) if wants_color(args) else txt)
         log(f"Report saved to {path}")
+
+
+# --------------------------------------------------------------------------
+# Many albums in one run
+# --------------------------------------------------------------------------
+
+def find_albums(top, out_root):
+    """Every folder at or below top that has audio files in it, in natural order (2 before 10).
+    Skips hidden folders, folders that can't be read, and this script's own output."""
+    audio = tuple(AUDIO_KINDS) + LOSSY_EXTS
+
+    def order(name):
+        return [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.split(r"([0-9]+)", name.lower()) if x]
+    found, skip = [], os.path.realpath(out_root)
+    for folder, subs, files in os.walk(top):
+        subs[:] = sorted((d for d in subs if not d.startswith(".")
+                          and os.path.realpath(os.path.join(folder, d)) != skip), key=order)
+        if any(f.lower().endswith(audio) and not f.startswith(".") for f in files):
+            found.append(folder)
+    return found
+
+
+def outcome(report):
+    """Which part of the summary an album belongs in."""
+    result = report["result"] or ""
+    if result.startswith("ERROR"):
+        return "error"
+    if not result.startswith("REJECTED"):
+        return "review" if report["review"] else "passed"
+    if "output folder already exists" in result:
+        return "exists"
+    if (report.get("accuraterip") or {}).get("status") == "UNREACHABLE":
+        return "unchecked"
+    return "rejected"
+
+
+OUTCOMES = [  # key, heading, color
+    ("rejected", "Rejected", RED),
+    ("error", "Stopped by an unexpected error", RED),
+    ("unchecked", "Could not be checked (AccurateRip was unreachable, so run these again)", YELLOW),
+    ("exists", "Passed, but not converted because the output folder already exists", YELLOW),
+    ("review", "Passed, with something to review", YELLOW),
+    ("passed", "Passed", GREEN),
+]
+
+
+def album_details(report, kind):
+    """The few lines that say why an album is in its part of the summary."""
+    if kind == "passed":
+        return []
+    if kind == "review":
+        return report["review"]
+    if kind == "exists":
+        return [report["result"].split(": ", 2)[-1]]
+    reasons = (report.get("diagnosis") or {}).get("reasons")
+    return ["Likely reason: " + "; ".join(reasons)] if reasons else report["problems"] or [report["result"]]
+
+
+def render_summary(top, total, done, paint):
+    """done: (album name, report) for each album checked. paint(color, text) adds terminal colors."""
+    groups = {}
+    for name, r in done:
+        groups.setdefault(outcome(r), []).append((name, r))
+    L = [f"{TOOL} {VERSION}   summary   {dt.datetime.now().isoformat(timespec='seconds')}", f"Folder: {top}",
+         f"Albums checked: {len(done)}" + (f" of {total} (stopped early)" if len(done) < total else "")]
+    for key, heading, color in OUTCOMES:
+        rows = groups.get(key, [])
+        if not rows:
+            continue
+        L += ["", paint(color, f"{heading}: {len(rows)}")]
+        for name, r in rows:
+            L.append(f"  {name}")
+            L += [f"      {x}" for x in album_details(r, key)]
+            if r.get("saved_as"):
+                L.append(f"      Report: {os.path.basename(r['saved_as'])}")
+    return "\n".join(L) + "\n"
+
+
+def check_many(top, albums, args, out_root, net):
+    """Check each album, printing one result as each finishes, then a summary. Returns 0 if all passed."""
+    global QUIET
+    color = wants_color(args)
+
+    def paint(code, text):
+        return f"{code}{text}{RESET}" if color else text
+    colors = {key: c for key, _, c in OUTCOMES}
+    done = []
+    print(f"Found {len(albums)} albums in {top}", flush=True)
+    QUIET = True
+    try:
+        for i, album in enumerate(albums, 1):
+            name = os.path.relpath(album, top)
+            if albums[0] == top:  # top is an album itself, so its subfolders need its name too
+                name = os.path.normpath(os.path.join(os.path.basename(os.path.abspath(top)), name))
+            print(f"[{i}/{len(albums)}] {name}", flush=True)
+            report = new_report(album)
+            try:
+                # The path, not just the folder: many albums can sit in folders called "CD1" or "clean"
+                check_album(album, args, out_root, net, report, name.replace(os.sep, " - "))
+            except Exception as e:  # one broken album must not stop the rest
+                report["result"] = report["result"] or "ERROR"
+                report["problems"].append(f"{type(e).__name__}: {e}")
+                traceback.print_exc()
+            done.append((name, {k: report.get(k) for k in (
+                "result", "problems", "review", "accuraterip", "diagnosis", "saved_as")}))
+            print("    " + paint(colors[outcome(report)], report["result"]), flush=True)
+    except KeyboardInterrupt:
+        print("\nStopped.", flush=True)
+    finally:
+        QUIET = False
+    rdir = os.path.join(out_root, "_reports")
+    os.makedirs(rdir, exist_ok=True)
+    path = os.path.join(rdir, f"summary-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(render_summary(top, len(albums), done, lambda code, text: text))
+    print("\n" + render_summary(top, len(albums), done, paint))
+    print(f"Summary saved to {path}")
+    return 0 if len(done) == len(albums) and all(outcome(r) in ("passed", "review") for _, r in done) else 1
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Verify a lossless CD rip against AccurateRip, then convert to tagged ALAC.")
+    ap.add_argument("album_dir", nargs="?", metavar="folder",
+                    help="one CD's rip (FLAC, WAV, AIFF, or ALAC tracks, or a disc image with a cue sheet), or a "
+                         "folder of albums at any depth (asks for it if left out)")
+    ap.add_argument("-r", "--recursive", action="store_true",
+                    help="also check albums in subfolders when the folder itself has audio files (a folder "
+                         "without any is always searched)")
+    ap.add_argument("-o", "--out", default=f"{TOOL}-output",
+                    help=f"output root folder (default: ./{TOOL}-output)")
+    ap.add_argument("--verify-only", action="store_true", help="check and report, but do not convert")
+    ap.add_argument("--release", help="MusicBrainz release ID to use when several match")
+    ap.add_argument("--country", default="US", help="preferred release country when several match (default US)")
+    ap.add_argument("--max-offset", type=int, default=DEFAULT_MAX_OFFSET, help="read offset search range in samples")
+    ap.add_argument("--cache", help="folder to cache database responses in (reused on later runs)")
+    ap.add_argument("--offline", action="store_true", help="use only cached database responses")
+    ap.add_argument("--no-color", action="store_true", help="plain terminal output (also honors NO_COLOR)")
+    ap.add_argument("--trust-log", action="store_true",
+                    help="when no database knows the disc, accept a clean secure-mode rip log whose checksums match")
+    args = ap.parse_args()
+
+    album_dir = args.album_dir
+    if album_dir is None:
+        if not sys.stdin.isatty():
+            ap.error("no album folder given")
+        try:
+            album_dir = ask_for_folder()
+        except (EOFError, KeyboardInterrupt):
+            log("")
+            return 130
+    if not os.path.isdir(album_dir):
+        ap.error(f"not a folder: {album_dir}")
+    out_root = os.path.abspath(args.out)
+    albums = find_albums(album_dir, out_root) or [album_dir]
+    if albums[0] == album_dir and len(albums) > 1 and not args.recursive:
+        print(f"Checking only the album in this folder. Its subfolders have {len(albums) - 1} more with audio "
+              "files: add -r to check those too.", flush=True)
+        albums = [album_dir]
+    if args.release and len(albums) > 1:
+        ap.error(f"--release is for one album, but {len(albums)} were found in {album_dir}")
+    os.makedirs(out_root, exist_ok=True)
+    net = Net(args.cache, args.offline)
+    if len(albums) == 1:
+        return check_album(albums[0], args, out_root, net, new_report(albums[0]))
+    return check_many(album_dir, albums, args, out_root, net)
 
 
 if __name__ == "__main__":
