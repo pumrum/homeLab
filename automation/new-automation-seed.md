@@ -46,9 +46,10 @@ Use whichever of these fits, and apply the same care to any other kind of source
 - **SSH or another remote system:**
   - Give me a read-only command to capture sample output, and a `--dump` option like the
     web one.
-  - Host, user, and paths go in private config. Store the private key in Credential
-    Manager as `<process>/ssh-key`, like other short secrets. It must fit, so check the
-    limit in `machine-prep.md`.
+  - Host, user, and paths go in private config. For the SFTP server other jobs already
+    use, use `automation_common.sftp` and its shared key, `automation/sftp-key`. Otherwise,
+    store the private key in Credential Manager as `<process>/ssh-key`, like other short
+    secrets. It must fit, so check the limit in `machine-prep.md`.
     Load the key from memory, and never write it to disk, which rules out tools that
     need a key file. A pasted key has several lines and a hidden prompt can't take them,
     so give me a command that reads the key from a file I choose, without printing it.

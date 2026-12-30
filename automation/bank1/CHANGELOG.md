@@ -5,6 +5,11 @@ Versions follow [Semantic Versioning](https://semver.org/). The robot runs
 
 ## Unreleased
 
+- `bank1-statements` uploads each file it saves to the `[sftp]` folder in the config, the server
+  the invoices job reads from, with the same login and the shared `automation/sftp-key`. It
+  uploads after signing out, over one connection, only the files saved in that run. Each upload
+  is its own line in the report, and a failed one fails that file but keeps its local copy.
+  `[sftp]` is optional, so `bank1-activity` doesn't need it.
 - `bank1-activity` can stamp each workbook with when it was refreshed, as buildium does: with
   `updated_tab` and `updated_cell` in its `[sheets.<name>]` block, the cell gets the run's start
   time, shown as `yyyy-mm-dd hh:mm:ss`, once every account writing to that workbook this run

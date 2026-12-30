@@ -209,3 +209,12 @@ def test_a_workbook_can_have_an_update_cell():
 def test_a_bad_update_cell_fails_clearly(extra, message):
     with pytest.raises(ConfigError, match=message):
         parse_config(doc() | {"sheets": {"recon": SHEETS["recon"] | extra}})
+
+
+def test_the_sftp_section_is_optional_and_checked_when_there():
+    assert parse_config(doc()).sftp is None
+    cfg = parse_config(doc() | {"sftp": {"host": "sftp.example.invalid", "user": "made-up",
+                                         "folder": "/bank1"}})
+    assert (cfg.sftp.host, cfg.sftp.port, cfg.sftp.folder) == ("sftp.example.invalid", 22, "/bank1")
+    with pytest.raises(ConfigError, match="must start with /"):
+        parse_config(doc() | {"sftp": {"host": "h", "user": "u", "folder": "bank1"}})
