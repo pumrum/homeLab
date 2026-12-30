@@ -240,8 +240,8 @@ words come from that test.
 - Investments' **Single** and **Multi** statements and their letters, with the letters' file
   names from their titles
 - `--dump` on one account of each kind
-- On the test workstation, one checking account with `[sftp]` set: its statement saved, then
-  uploaded to a test folder on the server
+- Uploading to a test folder on the server from the test workstation: one checking account by
+  hand, then a full run of every account, unattended through the agent
 - On the robot, unattended through the agent: a full run with a new profile, verifying the
   device by clicking **Confirm using our mobile app** and **Next**, sending the push, and
   going on once it was approved. The site has since renamed that option **Get a notification**,
@@ -251,7 +251,7 @@ words come from that test.
 **Not yet run:**
 
 - Choosing **Get a notification** on the real site, and whether **Next** still follows it
-- Uploading several files in one run, or a letter
+- Uploading a letter. The runs that uploaded had no new ones
 - Uploading from the robot
 - Looking back a year when the newest year has no statement. The year filter's selectors come
   from the outline, but it has never been clicked
