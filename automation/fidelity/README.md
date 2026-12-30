@@ -72,7 +72,7 @@ have yet to the end of that tab:
    delete the download:
 
    ```powershell
-   cd C:\src\homeLab\scripts\automation
+   cd C:\src\homeLab\automation
    uv run python tools\import_secret_file.py automation/google-service-account C:\Users\<you>\Downloads\<key>.json
    ```
 
@@ -91,7 +91,7 @@ From a fresh shell (needs uv and Edge; see [machine-prep.md](../machine-prep.md)
 cd C:\src\homeLab
 git fetch origin
 git switch main; git pull             # or: git switch <feature branch> to test one
-cd scripts\automation
+cd automation
 uv sync
 New-Item -ItemType Directory C:\automation\fidelity -Force | Out-Null
 Copy-Item fidelity\config.example.toml C:\automation\fidelity\config.toml
@@ -116,7 +116,7 @@ uv run fidelity-nav --dump
 Loads each fund page and saves `dump_<SYMBOL>.png`, `dump_<SYMBOL>_page.txt`
 (page outline), and `dump_<SYMBOL>.html` to the run folder, and reports what
 the parser would read. Writes nothing to the CSV. Copy the files into
-`scripts\automation\triage\` (git-ignored) to have selectors updated.
+`automation\triage\` (git-ignored) to have selectors updated.
 
 ## Schedule (robot only)
 

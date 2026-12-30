@@ -76,7 +76,7 @@ bottom of the tab.
 ## Set up each machine
 
 Do these signed in as the Windows user that runs the job, in
-`C:\src\homeLab\scripts\automation`. Each machine gets its own key, so you can revoke
+`C:\src\homeLab\automation`. Each machine gets its own key, so you can revoke
 one without affecting the other. Never copy a key between machines.
 
 **1. Make a key and store it in Credential Manager.** The key is only ever loaded into

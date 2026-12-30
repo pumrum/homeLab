@@ -42,13 +42,13 @@ jobs:
             for f in $changed; do
               case "$f" in
                 .github/workflows/checks.yml) paths=all ;;
-                scripts/automation/*.md) ;;  # docs, at any depth
-                scripts/automation/common/*) paths=all ;;
-                scripts/automation/tools/*) ;;  # tools for people, with no tests
-                scripts/automation/*/*)
-                  member=${f#scripts/automation/}
+                automation/*.md) ;;  # docs, at any depth
+                automation/common/*) paths=all ;;
+                automation/tools/*) ;;  # tools for people, with no tests
+                automation/*/*)
+                  member=${f#automation/}
                   member=${member%%/*}
-                  if [ ! -d "scripts/automation/$member/tests" ]; then
+                  if [ ! -d "automation/$member/tests" ]; then
                     paths=all  # something new or unknown: test everything
                   elif [ "$paths" != all ]; then
                     case " $paths " in
@@ -56,7 +56,7 @@ jobs:
                       *) paths="$paths $member/tests" ;;
                     esac
                   fi ;;
-                scripts/automation/*) paths=all ;;  # pyproject.toml, uv.lock, and the like
+                automation/*) paths=all ;;  # pyproject.toml, uv.lock, and the like
               esac
             done
             paths=${paths# }
@@ -67,11 +67,11 @@ jobs:
           echo "Tests to run: ${paths:-none}"
       - name: Install automation workspace
         if: steps.changes.outputs.tests == 'true'
-        working-directory: scripts/automation
+        working-directory: automation
         run: uv sync --locked
       - name: Unit tests
         if: steps.changes.outputs.tests == 'true'
-        working-directory: scripts/automation
+        working-directory: automation
         env:
           PATHS: ${{ steps.changes.outputs.paths }}
         run: |

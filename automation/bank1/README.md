@@ -259,7 +259,7 @@ words come from that test.
 ## Set up each machine
 
 Do these signed in as the Windows user that runs the job, in
-`C:\src\homeLab\scripts\automation`.
+`C:\src\homeLab\automation`.
 
 **1. Store the login.** The prompt hides the password. Paste this, then press Enter:
 

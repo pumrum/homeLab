@@ -19,9 +19,9 @@ The end state:
 >   signed in as the bot user.
 > - Paths used throughout:
 >   - `C:\src\homeLab`: the git repo (code only, read-only on the robot)
->   - `C:\src\homeLab\scripts\automation`: the uv workspace shared by every
+>   - `C:\src\homeLab\automation`: the uv workspace shared by every
 >     automation (`pyproject.toml`, `uv.lock`, `.venv`, `tools\env_check.py`)
->   - `C:\src\homeLab\scripts\automation\<process>`: one process's code
+>   - `C:\src\homeLab\automation\<process>`: one process's code
 >   - `C:\automation\<process>`: this process's private, writable data
 >     (`config.toml`, `data\`, `runs\`, `profiles\`), kept outside the repo.
 >     Nothing is built or copied here; the code runs from the workspace and
@@ -322,7 +322,7 @@ of each PowerShell window you use for Part B:
 
 ```powershell
 $repo    = "C:\src\homeLab"                        # repo clone (code only)
-$ws      = "$repo\scripts\automation"              # uv workspace: pyproject.toml, uv.lock, .venv
+$ws      = "$repo\automation"                      # uv workspace: pyproject.toml, uv.lock, .venv
 $process = "processname"                           # process folder name under $ws
 $command = "processcommand"                        # its console script (see the process's pyproject.toml)
 $data    = "C:\automation\$process"                 # private data: config.toml, data, runs, profiles

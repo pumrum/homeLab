@@ -19,7 +19,7 @@ Checks, in order:
 Output goes to <AUTOMATION_DATA_ROOT>/env-check/runs/<yyyyMMdd_HHmmss>/
 (default C:\\automation\\env-check\\...): report.txt plus evidence on failure.
 
-Run from scripts/automation (workspace installed with `uv sync`):
+Run from automation/ (workspace installed with `uv sync`):
     uv run python tools/env_check.py
     uv run python tools/env_check.py --lock
 Standalone, from a repo clone before `uv sync` (finds ../common/src itself):
