@@ -240,6 +240,8 @@ words come from that test.
 - Investments' **Single** and **Multi** statements and their letters, with the letters' file
   names from their titles
 - `--dump` on one account of each kind
+- On the test workstation, one checking account with `[sftp]` set: its statement saved, then
+  uploaded to a test folder on the server
 - On the robot, unattended through the agent: a full run with a new profile, verifying the
   device by clicking **Confirm using our mobile app** and **Next**, sending the push, and
   going on once it was approved. The site has since renamed that option **Get a notification**,
@@ -249,7 +251,8 @@ words come from that test.
 **Not yet run:**
 
 - Choosing **Get a notification** on the real site, and whether **Next** still follows it
-- Uploading to the SFTP folder. It's tested against a fake server only
+- Uploading several files in one run, or a letter
+- Uploading from the robot
 - Looking back a year when the newest year has no statement. The year filter's selectors come
   from the outline, but it has never been clicked
 - Verification timing out
@@ -300,8 +303,10 @@ Copy each statements address from Edge's address bar while that account's statem
 open.
 
 For `bank1-statements`' uploads, fill in `[sftp]`: the invoices job's `host`, `port`, and
-`user`, with `folder = "/bank1"`. On the server, `/bank1` is a folder inside the login's chroot,
-owned by the login, so it can write there. The key and host key are shared with the invoices
+`user`, and in `folder` the path to upload to as the login sees it inside its chroot, like
+`/bank1`. The run doesn't create that folder: it must exist, and the login must be able to write
+to it. On the test workstation, use a separate test folder, because each upload replaces the
+file already there. The key and host key are shared with the invoices
 job, so on a machine that already runs it, there's nothing more to set up. Otherwise, follow
 the invoices README's [Set up each machine](../invoices/README.md#set-up-each-machine) for
 `automation/sftp-key` and `C:\automation\known_hosts`.
