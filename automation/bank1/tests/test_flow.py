@@ -670,6 +670,8 @@ def test_sign_out_clicks_sign_out_and_waits_for_the_page_to_move(open_site):
 # ---------------------------------------------- whole runs
 
 SFTP_HOST = "sftp.example.invalid"
+# Not "/bank1", which is also in the run folder's own path on Linux and macOS
+SFTP_FOLDER = "/made-up-uploads"
 
 
 class FakeSftp:
@@ -717,7 +719,7 @@ suffix = "7983"
 [sftp]
 host = "{SFTP_HOST}"
 user = "made-up-sftp-user"
-folder = "/bank1"
+folder = "{SFTP_FOLDER}"
 """
 
 CHK = "entity1_checking"
@@ -882,7 +884,7 @@ def test_every_saved_file_is_uploaded_after_sign_out(whole_run, tmp_path):
     for name, body in sftp.files.items():
         assert body == (whole_run.data / "data" / "statements" / name).read_bytes()
     [(cfg, key, known_hosts)] = sftp.sessions  # one connection for every file
-    assert (cfg.folder, key, known_hosts) == ("/bank1", "made-up-sftp-key",
+    assert (cfg.folder, key, known_hosts) == (SFTP_FOLDER, "made-up-sftp-key",
                                               tmp_path / "known_hosts")
     assert f"OK        upload: {INV} letter 1  (uploaded)" in _report(whole_run.data)
 
@@ -922,7 +924,7 @@ def test_private_values_stay_out_of_the_run_folder(whole_run):
     written = _written(whole_run.data)
     for private in (SITE.login_url, "/web/statements/", "9871", "8972", "7983", "FakeCard",
                     NAME, "Disclosure", "Notice", USER, PASSWORD, SFTP_HOST, "made-up-sftp",
-                    "/bank1"):
+                    SFTP_FOLDER):
         assert private not in written
     assert CHK in written
 
