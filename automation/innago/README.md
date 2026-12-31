@@ -5,7 +5,7 @@ sign-in, one browser profile, and one config file, so a remembered device carrie
 
 | Command | What it does |
 | --- | --- |
-| `innago-invoices` | Downloads each unit's invoice and names it from the PDF's text |
+| `innago-invoices` | Downloads each unit's invoice, names it from the PDF's text, and uploads it to an SFTP folder |
 
 ## innago-invoices
 
@@ -34,6 +34,23 @@ C:\automation\innago\data\invoices\<yyyy-MM>\<due date>_<unit>_<invoice number>-
   the job keeps a copy of the PDF as it arrives. While it runs, Edge's downloads panel
   may show a file that won't open, which is expected.
 
+### Uploading to the SFTP folder
+
+Once the browser has closed, the run opens one SFTP connection and uploads each unit's
+invoice to the `[sftp]` folder in the config, under the same name. That's the server the
+invoices job reads from, with the same login and the same key. The local copy always stays.
+
+- **They all go in one folder,** with no folder per month. The names start with the due
+  date, so they still sort by month.
+- **An `unchanged` invoice is uploaded too.** So if an upload fails, the next run that still
+  lists that invoice makes up for it.
+- **Each upload replaces the file already there.** It's written under a temporary name, then
+  renamed, so a half-written PDF never sits under the real name.
+- **Each upload is its own line in the report,** like `upload: <unit>`. A failed one fails
+  that unit and the run, but the others still upload.
+- **An invoice that wasn't saved isn't uploaded,** and `--dump` and `--capture` upload
+  nothing.
+
 ### What a run does when something's wrong
 
 | Situation | Result |
@@ -46,6 +63,8 @@ C:\automation\innago\data\invoices\<yyyy-MM>\<due date>_<unit>_<invoice number>-
 | A PDF is missing a date, unit, or invoice number | Not saved. That item fails |
 | No PDF arrives after a click | That item fails, and the page is saved as evidence |
 | Sign-in fails | Every unit fails and nothing is downloaded |
+| An upload fails | That upload fails. Its local copy stays, and the others still upload |
+| No `[sftp]` section, no `automation/sftp-key`, or the SFTP connection fails | Every upload fails. The local copies stay |
 
 Anything not saved stays in the run folder under `downloads\`. Any failure means exit
 code 1 and a `FAIL` notification titled `innago-invoices`. Results are in the newest
@@ -69,14 +88,17 @@ Nobody can type a code on the robot's locked screen, so an MFA prompt there fail
 the wait. Run `--capture` to sign in by hand, after which the profile may be remembered.
 
 A normal run takes about 2 minutes. The agent's limit stops a job instantly, and a job stopped
-that way saves no report or evidence. So keep the limit well above the MFA wait.
+that way saves no report or evidence. So keep the limit well above the MFA wait and a slow
+SFTP server, which can take up to a minute for each invoice before its upload fails.
 
 A passkey dialog from Windows itself, rather than from the page, can't be dismissed from
 here. It would use up the sign-in's time and fail with a screenshot.
 
 The email, password, invoice list, and invoice page steps have all run on the real site.
 The site hasn't shown a passkey prompt or MFA to the job yet, so those two steps come from
-how this kind of sign-in usually works, and have only run against a test site.
+how this kind of sign-in usually works, and have only run against a test site. Uploading
+invoices has only run against a fake server, though `bank1-statements` uploads to the real
+one with the same code.
 
 ## Set up each machine
 
@@ -98,6 +120,15 @@ notepad C:\automation\innago\config.toml
 ```
 
 List every unit that must have an invoice, as it appears after `Unit` on the invoice.
+
+For the uploads, fill in `[sftp]`: the invoices job's `host`, `port`, and `user`, and in
+`folder` the path to upload to as the login sees it inside its chroot, like `/innago`. The
+run doesn't create that folder: it must exist, and the login must be able to write to it. On
+the test workstation, use a separate test folder, because each upload replaces the file
+already there. The key and host key are shared with the invoices job, so on a machine that
+already runs it, there's nothing more to set up. Otherwise, follow the invoices README's
+[Set up each machine](../invoices/README.md#set-up-each-machine) for `automation/sftp-key`
+and `C:\automation\known_hosts`.
 
 ## Run
 
@@ -121,7 +152,7 @@ schedule. Add this to `C:\automation\agent\config.toml` and restart the agent:
 [[jobs]]
 name = "innago-invoices"
 command = "innago-invoices"
-timeout_minutes = 5
+timeout_minutes = 15
 ```
 
 ## Add another command

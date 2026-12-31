@@ -33,6 +33,16 @@ def test_good_config_uppercases_units():
     assert cfg.site.login_url == GOOD["site"]["login_url"]
 
 
+def test_the_sftp_section_is_optional_and_checked_when_there():
+    assert parse_config(GOOD).sftp is None
+    sftp = {"host": "sftp.example.invalid", "user": "made-up", "folder": "/made-up-uploads"}
+    cfg = parse_config(GOOD | {"sftp": sftp})
+    assert (cfg.sftp.host, cfg.sftp.port, cfg.sftp.folder) == (
+        "sftp.example.invalid", 22, "/made-up-uploads")
+    with pytest.raises(ConfigError, match="must start with /"):
+        parse_config(GOOD | {"sftp": sftp | {"folder": "made-up-uploads"}})
+
+
 def test_missing_file_is_a_clear_error(tmp_path):
     with pytest.raises(ConfigError, match="not found"):
         load_config(tmp_path / "config.toml")

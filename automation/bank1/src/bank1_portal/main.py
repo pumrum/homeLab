@@ -11,8 +11,6 @@
 
 import argparse
 import logging
-from collections.abc import Callable
-from contextlib import AbstractContextManager
 from pathlib import Path
 
 from playwright.sync_api import Page
@@ -21,8 +19,9 @@ from automation_common.browser import save_page_evidence
 from automation_common.config import process_dir
 from automation_common.notify import send_notification
 from automation_common.run import Notifier, Run, Status
-from automation_common.secrets import SecretMasker, get_secret
-from automation_common.sftp import KEY_SECRET, Sftp, SftpFolder, known_hosts_path, open_folder
+from automation_common.secrets import get_secret
+from automation_common.sftp import open_folder
+from automation_common.upload import GetSecret, OpenFolder, Saved, upload_stage
 from bank1_portal import PROCESS
 from bank1_portal.capture import capture
 from bank1_portal.cli import (
@@ -57,10 +56,6 @@ from bank1_portal.store import save_statement, statement_path
 
 COMMAND = "bank1-statements"
 LETTER_MIN_BYTES = 1_000  # a letter can be a short page; a statement is checked at 5,000
-
-GetSecret = Callable[[str, SecretMasker], str | None]
-OpenFolder = Callable[[Sftp, str, Path], AbstractContextManager[SftpFolder]]
-Saved = list[tuple[str, Path]]  # each file this run saved: its name in the report, and where
 
 log = logging.getLogger(__name__)
 
@@ -217,39 +212,6 @@ def browser_stage(run: Run, cfg: Config, accounts: tuple[Account, ...], data_dir
     return saved
 
 
-def upload_stage(run: Run, cfg: Config, saved: Saved, get_key: GetSecret = get_secret,
-                 open_dir: OpenFolder = open_folder) -> None:
-    """One SFTP session to upload each file this run saved, after sign-out. A file that
-    doesn't upload fails on its own line; its local copy stays. Never raises."""
-    if not saved:
-        return
-
-    def fail_rest(detail: str) -> None:
-        for name, _ in saved[done:]:
-            run.summary.record("upload", name, Status.FAILED, f"not uploaded: {detail}")
-
-    done = 0
-    if cfg.sftp is None:
-        fail_rest("no [sftp] section in config.toml")
-        return
-    key = get_key(KEY_SECRET, run.masker)
-    if key is None:
-        fail_rest(f"no {KEY_SECRET} in Credential Manager")
-        return
-    try:
-        with open_dir(cfg.sftp, key, known_hosts_path()) as folder:
-            for name, path in saved:
-                try:
-                    folder.write(path.name, path.read_bytes())
-                    run.summary.record("upload", name, Status.OK, "uploaded")
-                except Exception as e:  # noqa: BLE001 - one file's failure must not stop the others
-                    run.summary.record("upload", name, Status.FAILED, why(e))
-                done += 1
-    except Exception as e:  # noqa: BLE001 - record and let the summary report it
-        run.summary.record("upload", "sftp session", Status.FAILED, why(e))
-        fail_rest("SFTP session failed")
-
-
 def main(argv: list[str] | None = None, *, notifier: Notifier = send_notification,
          get_key: GetSecret = get_secret, open_dir: OpenFolder = open_folder) -> int:
     args = parse_args(argv)
@@ -264,5 +226,5 @@ def main(argv: list[str] | None = None, *, notifier: Notifier = send_notificatio
                 accounts = chosen_accounts(run, cfg, args.account, args.dump)
                 if accounts:
                     saved = browser_stage(run, cfg, accounts, data_dir, args.dump)
-                    upload_stage(run, cfg, saved, get_key, open_dir)
+                    upload_stage(run, cfg.sftp, saved, get_key, open_dir)
     return run.exit_code

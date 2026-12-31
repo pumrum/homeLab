@@ -8,6 +8,7 @@ elsewhere. The classify tests run everywhere.
 import datetime as dt
 import http.server
 import threading
+from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -617,13 +618,42 @@ def test_no_pdf_fails_clearly_and_keeps_its_address_private(
 
 # ---------------------------------------------- whole runs, with a real browser profile
 
+SFTP_HOST = "sftp.example.invalid"
+# Not "/innago", which is also in the run folder's own path on Linux and macOS
+SFTP_FOLDER = "/made-up-uploads"
+
 CONFIG = f"""[site]
 login_url = "{SITE.login_url}"
 app_url = "{SITE.app_url}"
 [invoices]
 page_url = "{APP}/invoices"
 units = ["1001", "1002"]
+[sftp]
+host = "{SFTP_HOST}"
+user = "made-up-sftp-user"
+folder = "{SFTP_FOLDER}"
 """
+
+
+class FakeSftp:
+    """The SFTP folder the run uploads to, kept in memory."""
+
+    def __init__(self):
+        self.files = {}  # name: bytes
+        self.sessions = []  # (config, key, known_hosts) for each connection
+        self.error = None  # raised instead of writing, if set
+
+    def opener(self):
+        @contextmanager
+        def open_dir(cfg, key, known_hosts):
+            self.sessions.append((cfg, key, known_hosts))
+            yield self
+        return open_dir
+
+    def write(self, file_name, data):
+        if self.error:
+            raise self.error
+        self.files[file_name] = data
 
 
 @pytest.fixture
@@ -650,15 +680,24 @@ def whole_run(needs_edge, pdf_server, tmp_path, monkeypatch):
         monkeypatch.setattr(capture_module, "launch_edge", launch(site))
         monkeypatch.setattr(login_module, "Timeouts", lambda: timeouts)
         monkeypatch.setattr(invoices_fetch, "PAGE_TIMEOUT_MS", ROOMY_MS)
-        return main(list(args), notifier=lambda note, masker: notes.append(note) or True)
+        return main(list(args), notifier=lambda note, masker: notes.append(note) or True,
+                    open_dir=sftp.opener())
+
+    def credentials(name, user):
+        if name == "automation/sftp-key":
+            return SimpleNamespace(username="made-up-sftp-user", password="made-up-sftp-key")
+        if name != "innago/login":
+            return None
+        return SimpleNamespace(username=CRED.username, password=CRED.password)
+
+    sftp = FakeSftp()
 
     monkeypatch.setenv("AUTOMATION_DATA_ROOT", str(tmp_path))
-    monkeypatch.setattr(keyring, "get_credential", lambda name, user: SimpleNamespace(
-        username=CRED.username, password=CRED.password))
+    monkeypatch.setattr(keyring, "get_credential", credentials)
     data = tmp_path / "innago"
     data.mkdir()
     (data / "config.toml").write_text(CONFIG, encoding="utf-8")
-    return SimpleNamespace(start=start, data=data, notes=notes)
+    return SimpleNamespace(start=start, data=data, notes=notes, sftp=sftp)
 
 
 def _run_dirs(data):
@@ -688,6 +727,32 @@ def test_a_normal_run_saves_and_a_second_run_finds_no_change(whole_run, pdf_of):
     assert whole_run.start(FakeSite(signed_in=True, pdfs=_two_units(pdf_of))) == 0
     assert "UNCHANGED" in (_run_dirs(whole_run.data)[-1] / "report.txt").read_text(encoding="utf-8")
     assert len(list(saved.iterdir())) == 2
+
+
+def test_every_invoice_is_uploaded_into_one_folder(whole_run, pdf_of, tmp_path):
+    assert whole_run.start(FakeSite(pdfs=_two_units(pdf_of))) == 0
+    sftp = whole_run.sftp
+    saved = whole_run.data / "data" / "invoices" / "2026-01"
+    assert sftp.files == {p.name: p.read_bytes() for p in saved.iterdir()}
+    assert len(sftp.files) == 2
+    [(cfg, key, known_hosts)] = sftp.sessions  # one connection for every file
+    assert (cfg.folder, key, known_hosts) == (SFTP_FOLDER, "made-up-sftp-key",
+                                              tmp_path / "known_hosts")
+    written = _everything_written(whole_run.data)
+    assert "upload: 1001  (uploaded)" in written
+    for private in (SFTP_HOST, "made-up-sftp", SFTP_FOLDER):
+        assert private not in written
+
+
+def test_a_failed_upload_is_made_up_for_by_the_next_run(whole_run, pdf_of):
+    whole_run.sftp.error = OSError("Permission denied")
+    assert whole_run.start(FakeSite(pdfs=_two_units(pdf_of))) == 1
+    assert whole_run.notes[-1]["message"] == "FAIL"
+    assert whole_run.sftp.files == {}
+
+    whole_run.sftp.error = None  # the site has nothing new, so both are unchanged
+    assert whole_run.start(FakeSite(signed_in=True, pdfs=_two_units(pdf_of))) == 0
+    assert len(whole_run.sftp.files) == 2
 
 
 def test_mfa_fails_the_run_says_so_and_saves_where_it_stopped(whole_run, pdf_of):
@@ -756,6 +821,7 @@ def test_dump_saves_structure_and_nothing_under_data(whole_run, pdf_of):
     assert not (whole_run.data / "data").exists()
     report = (run_dir / "report.txt").read_text(encoding="utf-8")
     assert "would save 2026-01-01_1001_90001001-1.pdf" in report
+    assert whole_run.sftp.sessions == []
     assert CRED.password not in _everything_written(whole_run.data)
 
 

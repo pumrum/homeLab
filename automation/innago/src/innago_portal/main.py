@@ -1,6 +1,7 @@
-"""innago-invoices: sign in, download each unit's invoice, name it from its text, save it.
+"""innago-invoices: sign in, then download, name, save, and upload each unit's invoice.
 
-    uv run innago-invoices             normal run: save invoices under data\\invoices
+    uv run innago-invoices             normal run: save invoices under data\\invoices,
+                                       then upload them to the [sftp] folder
     uv run innago-invoices --dump      save page structure, download to the run folder,
                                        and report the names; saves nothing under data
     uv run innago-invoices --capture   by hand only: you sign in and click around while
@@ -20,6 +21,9 @@ from automation_common.browser import save_page_evidence
 from automation_common.config import ConfigError, process_dir
 from automation_common.notify import send_notification
 from automation_common.run import Notifier, Run, Status, Summary, pass_fail
+from automation_common.secrets import get_secret
+from automation_common.sftp import open_folder
+from automation_common.upload import GetSecret, OpenFolder, Saved, upload_stage
 from innago_portal import PROCESS
 from innago_portal.capture import capture
 from innago_portal.config import NOTIFICATIONS, Config, load_config
@@ -27,7 +31,7 @@ from innago_portal.invoices_fetch import InvoiceList
 from innago_portal.login import Observer, Step
 from innago_portal.parse import parse_invoice, pdf_text
 from innago_portal.session import profile_dir, signed_in_page
-from innago_portal.store import Outcome, save_invoice
+from innago_portal.store import Outcome, invoice_path, save_invoice
 
 COMMAND = "innago-invoices"
 
@@ -73,6 +77,9 @@ def load_stage(run: Run, data_dir: Path) -> Config | None:
     # Private: never in logs. The unit numbers stay readable, since the report needs them
     for url in (cfg.site.login_url, cfg.site.app_url, cfg.invoices.page_url):
         run.masker.add(url)
+    if cfg.sftp is not None:
+        for value in (cfg.sftp.host, cfg.sftp.user, cfg.sftp.folder):
+            run.masker.add(value)
     log.info("config OK: %d unit(s): %s", len(cfg.invoices.units), ", ".join(cfg.invoices.units))
     return cfg
 
@@ -83,8 +90,9 @@ def _fail_units(run: Run, units: tuple[str, ...], detail: str) -> None:
 
 
 def process_row(run: Run, source: InvoiceSource, index: int, cfg: Config, data_dir: Path,
-                seen: set[str], failed: set[str], dump: bool) -> None:
-    """Download, name, and save one invoice. Records the result; never raises."""
+                seen: set[str], failed: set[str], dump: bool, saved: Saved) -> None:
+    """Download, name, and save one invoice, then add it to `saved`. Records the result;
+    never raises."""
     listed_as = source.label(index)
     label = listed_as
     step = "download"
@@ -106,8 +114,8 @@ def process_row(run: Run, source: InvoiceSource, index: int, cfg: Config, data_d
             run.summary.record("invoice", label, Status.OK, f"would save {invoice.file_name}")
             return
         step = "save"
-        outcome = save_invoice(download, invoice, text, data_dir / "data" / "invoices",
-                               run.run_dir / "replaced")
+        invoices_dir = data_dir / "data" / "invoices"
+        outcome = save_invoice(download, invoice, text, invoices_dir, run.run_dir / "replaced")
     except Exception as e:  # noqa: BLE001 - one invoice's failure must not stop the others
         if step == "download":
             source.save_evidence(run.run_dir, run.next_failure_prefix())
@@ -117,11 +125,15 @@ def process_row(run: Run, source: InvoiceSource, index: int, cfg: Config, data_d
         return
     status = Status.UNCHANGED if outcome is Outcome.UNCHANGED else Status.OK
     run.summary.record("invoice", label, status, f"{outcome} {invoice.file_name}")
+    # An unchanged one too, which makes up for an upload that failed last time
+    saved.append((label, invoice_path(invoice, invoices_dir)))
 
 
 def download_stage(run: Run, source: InvoiceSource, cfg: Config, data_dir: Path,
-                   dump: bool) -> None:
-    """Every row in the site's default view, then a check that every unit was covered."""
+                   dump: bool, saved: Saved | None = None) -> None:
+    """Every row in the site's default view, then a check that every unit was covered.
+    Adds each invoice there's now a local copy of to `saved`."""
+    saved = [] if saved is None else saved
     units = cfg.invoices.units
     try:
         count = source.open()
@@ -139,7 +151,7 @@ def download_stage(run: Run, source: InvoiceSource, cfg: Config, data_dir: Path,
     seen: set[str] = set()
     failed: set[str] = set()  # already reported, so they aren't reported again as missing
     for index in range(count):
-        process_row(run, source, index, cfg, data_dir, seen, failed, dump)
+        process_row(run, source, index, cfg, data_dir, seen, failed, dump, saved)
     for unit in units:
         if unit not in seen and unit not in failed:
             run.summary.record("invoice", unit, Status.FAILED,
@@ -168,20 +180,23 @@ def _dump_observer(run: Run) -> Callable[[Page], Observer]:
 
 def browser_stage(run: Run, cfg: Config, data_dir: Path, dump: bool,
                   open_session: OpenSession = signed_in_page,
-                  open_source: OpenSource = InvoiceList) -> None:
-    """One signed-in session for all invoices. A failed sign-in fails every unit."""
+                  open_source: OpenSource = InvoiceList) -> Saved:
+    """One signed-in session for all invoices. A failed sign-in fails every unit. Returns
+    each invoice to upload."""
     reached = False
+    saved: Saved = []
     try:
         with open_session(run, cfg.site, data_dir,
                           make_observer=_dump_observer(run) if dump else None) as page:
             run.summary.record("login", "site", Status.OK)
             reached = True
             source = open_source(page, cfg.invoices.page_url, len(cfg.invoices.units))
-            download_stage(run, source, cfg, data_dir, dump)
+            download_stage(run, source, cfg, data_dir, dump, saved)
     except Exception as e:  # noqa: BLE001 - record and let the summary report it
         run.summary.record("browser" if reached else "login", "site", Status.FAILED, _why(e))
         if not reached:
             _fail_units(run, cfg.invoices.units, "not processed: sign-in failed")
+    return saved
 
 
 def final_event(summary: Summary) -> str:
@@ -192,7 +207,8 @@ def final_event(summary: Summary) -> str:
     return pass_fail(summary)
 
 
-def main(argv: list[str] | None = None, *, notifier: Notifier = send_notification) -> int:
+def main(argv: list[str] | None = None, *, notifier: Notifier = send_notification,
+         get_key: GetSecret = get_secret, open_dir: OpenFolder = open_folder) -> int:
     args = parse_args(argv)
     data_dir = process_dir(PROCESS)
     with Run.start(PROCESS, data_dir, notifier=notifier, command=COMMAND,
@@ -202,5 +218,6 @@ def main(argv: list[str] | None = None, *, notifier: Notifier = send_notificatio
             if args.capture:
                 capture(run, cfg.site, profile_dir(data_dir))
             else:
-                browser_stage(run, cfg, data_dir, args.dump)
+                saved = browser_stage(run, cfg, data_dir, args.dump)
+                upload_stage(run, cfg.sftp, saved, get_key, open_dir)
     return run.exit_code

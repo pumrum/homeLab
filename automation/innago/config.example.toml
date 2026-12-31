@@ -13,6 +13,14 @@ app_url = "https://<any address you see once signed in>"   # only its host name 
 page_url = "https://<page that lists the invoices>"
 units = ["<unit>", "<unit>"]                               # every unit that must have an invoice
 
+# Where innago-invoices uploads each invoice. The same login as the invoices job; the shared
+# key goes in Credential Manager as automation/sftp-key, never here
+[sftp]
+host = "<server IP address or host name>"   # must match the entry in C:\automation\known_hosts
+port = 22
+user = "<sftp user>"
+folder = "/innago"                          # as the SFTP login sees it, after any chroot
+
 # Optional: the push notifications' words. Leave a block or line out to keep what's shown
 # here. Any of these can go in {braces}: {command}, {process}, {run_id}, {ok}, {unchanged},
 # {failed}, and {total}. Keep them short, since they're read on a watch.

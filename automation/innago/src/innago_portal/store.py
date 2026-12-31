@@ -34,10 +34,15 @@ def _same_text(path: Path, text: str) -> bool:
         return False
 
 
+def invoice_path(invoice: Invoice, invoices_dir: Path) -> Path:
+    """Where this invoice is kept: a folder per month."""
+    return invoices_dir / invoice.folder / invoice.file_name
+
+
 def save_invoice(download: Path, invoice: Invoice, text: str,
                  invoices_dir: Path, replaced_dir: Path) -> Outcome:
     """Move `download` into `invoices_dir`. A version it replaces goes to `replaced_dir`."""
-    target = invoices_dir / invoice.folder / invoice.file_name
+    target = invoice_path(invoice, invoices_dir)
     target.parent.mkdir(parents=True, exist_ok=True)
     if not target.exists():
         os.replace(download, target)

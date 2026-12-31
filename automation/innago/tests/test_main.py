@@ -91,6 +91,22 @@ def test_running_again_changes_nothing(run, row, tmp_path):
     assert len(list((tmp_path / "data/invoices/2026-01").iterdir())) == 3
 
 
+def test_every_invoice_is_passed_on_to_upload_even_when_unchanged(run, row, tmp_path):
+    # Otherwise an upload that failed once would never be tried again
+    expected = [(unit, tmp_path / TARGET.format(unit=unit)) for unit in UNITS]
+    for _ in range(2):
+        saved = []
+        download_stage(run, FakeSource([row(u) for u in UNITS]), CFG, tmp_path, False, saved)
+        assert saved == expected
+
+
+def test_only_invoices_with_a_local_copy_are_passed_on_to_upload(run, row, tmp_path):
+    saved = []
+    source = FakeSource([row("1001"), RuntimeError("button went away"), row("9999")])
+    download_stage(run, source, CFG, tmp_path, False, saved)
+    assert saved == [("1001", tmp_path / TARGET.format(unit="1001"))]
+
+
 def test_a_missing_unit_fails_the_run(run, row, tmp_path):
     download_stage(run, FakeSource([row("1001"), row("1003")]), CFG, tmp_path, dump=False)
     assert _status(run, "1001") is Status.OK
@@ -175,7 +191,9 @@ def test_a_list_that_will_not_open_fails_every_unit(run, tmp_path):
 
 def test_dump_reports_names_and_saves_nothing_under_data(run, row, tmp_path):
     source = FakeSource([row(u) for u in UNITS])
-    download_stage(run, source, CFG, tmp_path, dump=True)
+    saved = []
+    download_stage(run, source, CFG, tmp_path, dump=True, saved=saved)
+    assert saved == []
     assert "would save 2026-01-01_1001_90001001-1.pdf" in _items(run)[("invoice", "1001")].detail
     assert not (tmp_path / "data").exists()
     assert source.structure == ["dump_invoices"]
@@ -187,7 +205,7 @@ def test_failed_sign_in_fails_every_unit(run, tmp_path):
         raise LoginError("the site did not accept the password")
         yield
 
-    browser_stage(run, CFG, tmp_path, False, no_session)
+    assert browser_stage(run, CFG, tmp_path, False, no_session) == []
     assert _items(run)[("login", "site")].status is Status.FAILED
     assert "did not accept the password" in _items(run)[("login", "site")].detail
     assert all(_status(run, unit) is Status.FAILED for unit in UNITS)
@@ -198,10 +216,23 @@ def test_signed_in_session_runs_the_downloads(run, row, tmp_path):
     def session(*args, **kwargs):
         yield "page"
 
-    browser_stage(run, CFG, tmp_path, False, session,
-                  lambda page, url, expected: FakeSource([row(u) for u in UNITS]))
+    saved = browser_stage(run, CFG, tmp_path, False, session,
+                          lambda page, url, expected: FakeSource([row(u) for u in UNITS]))
+    assert [unit for unit, _ in saved] == list(UNITS)
     assert _items(run)[("login", "site")].status is Status.OK
     assert run.summary.exit_code == 0
+
+
+def test_a_browser_that_fails_to_close_still_passes_on_what_was_saved(run, row, tmp_path):
+    @contextmanager
+    def session(*args, **kwargs):
+        yield "page"
+        raise RuntimeError("the browser went away")
+
+    saved = browser_stage(run, CFG, tmp_path, False, session,
+                          lambda page, url, expected: FakeSource([row(u) for u in UNITS]))
+    assert [unit for unit, _ in saved] == list(UNITS)
+    assert run.summary.exit_code == 1
 
 
 def test_only_an_mfa_failure_is_named_in_the_notification(run):
@@ -225,11 +256,14 @@ def test_load_stage_masks_private_addresses(run, tmp_path):
     (tmp_path / "config.toml").write_text(
         '[site]\nlogin_url = "https://sign-in.example.invalid/login"\n'
         'app_url = "https://app.example.invalid/"\n'
-        '[invoices]\npage_url = "https://app.example.invalid/invoices"\nunits = ["1001"]\n',
+        '[invoices]\npage_url = "https://app.example.invalid/invoices"\nunits = ["1001"]\n'
+        '[sftp]\nhost = "sftp.example.invalid"\nuser = "made-up-user"\n'
+        'folder = "/made-up-uploads"\n',
         encoding="utf-8")
     assert load_stage(run, tmp_path) is not None
-    assert "https://sign-in.example.invalid/login" not in run.masker.mask(
-        "https://sign-in.example.invalid/login")
+    for private in ("https://sign-in.example.invalid/login", "sftp.example.invalid",
+                    "made-up-user", "/made-up-uploads"):
+        assert private not in run.masker.mask(private)
 
 
 def test_main_without_config_exits_1_and_notifies_under_its_own_name(tmp_path, monkeypatch):

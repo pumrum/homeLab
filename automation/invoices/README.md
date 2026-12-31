@@ -40,9 +40,9 @@ bottom of the tab.
 ## Set up the server
 
 1. Create a login for the jobs, with no password and no shell. This job only reads, but
-   `bank1-statements` writes its statements to a folder under the same login, so the session
-   isn't read-only. Limit it in `sshd_config`, using its own `Match` block so other logins
-   aren't affected:
+   others, like `bank1-statements` and `innago-invoices`, upload to folders under the same
+   login, so the session isn't read-only. Limit it in `sshd_config`, using its own `Match`
+   block so other logins aren't affected:
 
    ```text
    Match User <sftp user>

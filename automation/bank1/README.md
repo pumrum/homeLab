@@ -242,6 +242,7 @@ words come from that test.
 - `--dump` on one account of each kind
 - Uploading to a test folder on the server from the test workstation: one checking account by
   hand, then a full run of every account, unattended through the agent
+- Uploading to the real folder from the robot, unattended through the agent
 - On the robot, unattended through the agent: a full run with a new profile, verifying the
   device by clicking **Confirm using our mobile app** and **Next**, sending the push, and
   going on once it was approved. The site has since renamed that option **Get a notification**,
@@ -252,7 +253,6 @@ words come from that test.
 
 - Choosing **Get a notification** on the real site, and whether **Next** still follows it
 - Uploading a letter. The runs that uploaded had no new ones
-- Uploading from the robot
 - Looking back a year when the newest year has no statement. The year filter's selectors come
   from the outline, but it has never been clicked
 - Verification timing out

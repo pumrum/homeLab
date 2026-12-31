@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from automation_common.config import ConfigError, load_toml, reject_unknown_keys, require_str
 from automation_common.notify import STANDARD_NOTIFICATIONS, Template, parse_notifications
+from automation_common.sftp import Sftp, parse_sftp
 
 _UNIT = re.compile(r"^[A-Za-z0-9_-]+$")
 _PLACEHOLDERS = ("...", "<", ">")
@@ -38,6 +39,7 @@ class Config:
     site: Site
     invoices: Invoices
     notifications: Mapping[str, Template] = field(default_factory=lambda: NOTIFICATIONS)
+    sftp: Sftp | None = None  # where innago-invoices uploads what it saves
 
 
 def _table(doc: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -78,7 +80,7 @@ def _units(table: Mapping[str, Any], where: str) -> tuple[str, ...]:
 
 def parse_config(doc: Mapping[str, Any]) -> Config:
     """Validate an already-parsed TOML document."""
-    reject_unknown_keys(doc, {"site", "invoices", "notifications"}, "config")
+    reject_unknown_keys(doc, {"site", "invoices", "sftp", "notifications"}, "config")
     site, invoices = _table(doc, "site"), _table(doc, "invoices")
     reject_unknown_keys(site, {"login_url", "app_url"}, "[site]")
     reject_unknown_keys(invoices, {"page_url", "units"}, "[invoices]")
@@ -86,6 +88,7 @@ def parse_config(doc: Mapping[str, Any]) -> Config:
         Site(_url(site, "login_url", "[site]"), _url(site, "app_url", "[site]")),
         Invoices(_url(invoices, "page_url", "[invoices]"), _units(invoices, "[invoices]")),
         parse_notifications(doc, NOTIFICATIONS),
+        parse_sftp(doc["sftp"]) if "sftp" in doc else None,
     )
 
 

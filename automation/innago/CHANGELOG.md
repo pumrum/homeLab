@@ -5,6 +5,12 @@ Versions follow [Semantic Versioning](https://semver.org/). The robot runs
 
 ## Unreleased
 
+- `innago-invoices` uploads each unit's invoice to the `[sftp]` folder in the config, the
+  server the invoices job reads from, with the same login and the shared
+  `automation/sftp-key`. They all go in one folder. An unchanged invoice is uploaded too, so
+  the next run makes up for a failed upload. Each upload is its own line in the report.
+  Without an `[sftp]` section, every upload fails, and the local copies are still saved.
+- The agent's `timeout_minutes` for this job should now be 15, to allow for a slow server.
 - The push notifications' words can now be set in `config.toml`, as optional
   `[notifications.<event>]` blocks with `{variables}`. With no blocks, nothing changes.
 
